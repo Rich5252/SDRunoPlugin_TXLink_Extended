@@ -193,6 +193,9 @@ std::string WSJTX_StatusProcessor::ProcessStatus(
     evt.report = strReportLocal;
     evt.rxDF = RxDFLocal;
 
+    // When TX UTC delay is longer than clock delay then use Arduino delay mechanism - {Vn} cmd.
+	evt.RTCtxDelay = RTCcurrentDelay - RTCdelayOffset < 0 ? abs(RTCcurrentDelay - RTCdelayOffset) : 0;
+
     lastFullEvent = evt;
     queue.push(evt);
 

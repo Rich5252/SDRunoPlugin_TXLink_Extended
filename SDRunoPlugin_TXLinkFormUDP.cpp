@@ -86,6 +86,12 @@ void SDRunoPlugin_TXLinkForm::ProcessUDPEvent()
 				SetupDataMode();
 			}
 
+			if (evt.RTCtxDelay >= 0)
+			{
+				//use RTC updater values to override local setting so Arduino delays transmission.
+				is_sent = Serial.WriteSerialPort("{V" + to_string(evt.RTCtxDelay) + "}");
+			}
+
 			std::string str = "{X0}";
 			std::string strW = "";			//for W message to set time to end of TX
 			if (evt.dataChanged)
