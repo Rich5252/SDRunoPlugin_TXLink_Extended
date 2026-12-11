@@ -4,6 +4,8 @@
 #include <vector>
 #include <cstring>
 #include <tuple>
+#include <stdexcept>
+#include <cstdint>
 
 enum PacketType {
     Heartbeat = 0,
@@ -25,9 +27,21 @@ public:
     WSJTX_Packet(const std::vector<uint8_t> pkt, size_t idx)
         : index(idx), packet(pkt), MagicNumber(0), SchemaVersion(0), PacketType(0), ClientID("") {}
 
+    // Throws std::out_of_range if the packet is shorter than the field being read,
+    // so a truncated or unexpected datagram can never make a reader run off the
+    // end of the buffer (it previously caused an access violation in memmove).
+    void need(size_t n) const {
+        if (index > packet.size() || n > packet.size() - index) {
+            throw std::out_of_range("WSJT-X packet too short: need " + std::to_string(n)
+                + " bytes at offset " + std::to_string(index)
+                + ", packet is " + std::to_string(packet.size()) + " bytes");
+        }
+    }
+
     std::string readutf8() {
-        int32_t strLength = getInt32();
+        int32_t strLength = getInt32();     // 0xFFFFFFFF (-1) = null string
         if (strLength > 0) {
+            need(static_cast<size_t>(strLength));
             std::string stringRead(packet.begin() + index, packet.begin() + index + strLength);
             index += strLength;
             return stringRead;
@@ -50,6 +64,7 @@ public:
 
     uint8_t getByte() {
         uint8_t data;
+        need(sizeof(data));
         std::memcpy(&data, packet.data() + index, sizeof(data));
         index += sizeof(data);
         return data;
@@ -57,13 +72,22 @@ public:
 
     bool getBool() {
         bool data;
+        need(sizeof(data));
         std::memcpy(&data, packet.data() + index, sizeof(data));
         index += sizeof(data);
         return data;
     }
 
+    uint16_t getuInt16() {
+        need(2);
+        uint16_t data = static_cast<uint16_t>((packet[index] << 8) | packet[index + 1]);
+        index += 2;
+        return data;
+    }
+
     int32_t getInt32() {
         int32_t data;
+        need(sizeof(data));
         char rev[sizeof(data)];
         for (int i = 0; i < sizeof(data); i++)
         {
@@ -76,6 +100,7 @@ public:
 
     uint32_t getuInt32() {
         uint32_t data = 0;
+        need(sizeof(data));
         char rev[sizeof(data)];
         for (int i = 0; i < sizeof(data); i++)
         {
@@ -88,6 +113,7 @@ public:
 
     int64_t getLongLong() {
         int64_t data;
+        need(sizeof(data));
         char rev[sizeof(data)];
         for (int i = 0; i < sizeof(data); i++)
         {
@@ -101,6 +127,7 @@ public:
 
     int64_t getLongLongV2() {
         int64_t data;
+        need(sizeof(data));
         // Use unsigned type to prevent sign extension on assignment
         uint8_t rev[sizeof(data)];
 
@@ -119,6 +146,7 @@ public:
 
     double getDouble() {
         double data;
+        need(sizeof(data));
         char rev[sizeof(data)];
         for (int i = 0; i < sizeof(data); i++)
         {
@@ -564,6 +592,45 @@ public:
     }
 };
 
+// Packet Type 17 OUT from WS: InhibitStatus (WS v3.2.1 NetworkMessage.hpp)
+// Sent by WS when TX Inhibit is enabled and the block state / badge changes.
+// NOTE: WS uses type 17 for this outgoing message - it is NOT the plugin's
+// SetFreq command, so incoming type 17 packets must be decoded with this class.
+//      Id (unique key)  utf8      - carried in the common header as ClientID
+//      Inhibit port     quint16
+//      Inhibited        bool
+//      Source station   utf8
+//      Hold rx          quint32
+//      Release rx       quint32
+//      Expiries         quint32
+//      Invalid          quint32
+
+class WSJTX_InhibitStatus : public WSJTX_Packet {
+public:
+    uint16_t InhibitPort = 0;
+    bool Inhibited = false;
+    std::string SourceStation;
+    uint32_t HoldRx = 0;
+    uint32_t ReleaseRx = 0;
+    uint32_t Expiries = 0;
+    uint32_t Invalid = 0;
+
+    WSJTX_InhibitStatus(const std::vector<uint8_t>& pkt, int idx) : WSJTX_Packet(pkt, idx) {}
+
+    void Decode() {
+        InhibitPort = getuInt16();
+        Inhibited = getBool();
+        SourceStation = readutf8();
+        HoldRx = getuInt32();
+        ReleaseRx = getuInt32();
+        Expiries = getuInt32();
+        Invalid = getuInt32();
+    }
+};
+
+
+// Plugin -> WS SetFreq command (custom). Its type number 17 clashes with WS's
+// outgoing InhibitStatus, so this decoder is not used for received packets.
 class WSJTX_SetFreq : public WSJTX_Packet {
 public:
 	//std::string ClientID;

@@ -240,7 +240,17 @@ void UDP_Server_Loop(IUnoPluginController& _controller, SDRunoPlugin_TXLink& _pa
             }
 
             waitCount = 0;                              // Reset wait count on successful receive
-            std::string strPacketType = ProcessPacket(message, message_len);
+            std::string strPacketType;
+            try {
+                strPacketType = ProcessPacket(message, message_len);
+            }
+            catch (const std::exception& e) {
+                // Malformed / unexpected datagram: log it and keep the UDP server running
+                std::cout << std::endl << get_millis() << "UDP packet rejected (" << message_len
+                    << " bytes): " << e.what() << std::endl;
+                dump_packet_hex(std::vector<uint8_t>(message, message + message_len));
+                continue;
+            }
 
             //diagnostic output
             uint64_t ms = GetCurrentTimeMs();
@@ -311,29 +321,13 @@ std::string ProcessPacket(char* message, int message_len)
         // emit UI update signal for logged packet
     }
     else if (NewPacket.PacketType == 17) {
-        std::cout << "SetFreq Packet DUMP" << std::endl;
-        dump_packet_hex(pkt);
-
-        WSJTX_SetFreq SetFreqPacket(pkt, NewPacket.index);
-        std::cout << "SetFreq Packet Head: ClientID = " << NewPacket.ClientID << " Index after head = " << NewPacket.index << std::endl;
-        try {
-            SetFreqPacket = WSJTX_SetFreq(pkt, NewPacket.index);
-        }
-        catch (const std::exception& e) {
-            std::cerr << "Exception during WSJTX_SetFreq construction: " << e.what() << std::endl;
-            return "SetFreq Error";
-        }
-        try {
-            SetFreqPacket.Decode();
-        }
-        catch (const std::exception& e) {
-            std::cerr << "Exception during WSJTX_SetFreq Decode: " << e.what() << std::endl;
-            return "SetFreq Error";
-        }
-        // Process SetFreqPacket and emit UI update signal
-
-        std::cout << "SetFreq Packet: ClientID = " << SetFreqPacket.ClientID << " Freq = " << SetFreqPacket.dialFrequency << " Mode = " << SetFreqPacket.Mode << " TxPeriod = " << SetFreqPacket.TxPeriod << std::endl;
-        return "SetFreq";
+        // WS type 17 = InhibitStatus (TX Inhibit telemetry, WS -> server).
+        // Not to be confused with the plugin's own outgoing SetFreq command.
+        WSJTX_InhibitStatus Inhibit(pkt, NewPacket.index);
+        Inhibit.Decode();
+        return "InhibitStatus: " + std::string(Inhibit.Inhibited ? "INHIBITED" : "clear")
+            + (Inhibit.SourceStation.empty() ? "" : " by " + Inhibit.SourceStation)
+            + " port " + to_string(Inhibit.InhibitPort);
     }
     std::cout << "Unknown Packet DUMP type " << to_string(NewPacket.PacketType) << std::endl;
     dump_packet_hex(pkt);
