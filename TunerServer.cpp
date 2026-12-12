@@ -68,8 +68,9 @@ void Tuner_Server_Loop(IUnoPluginController& _controller, SDRunoPlugin_TXLink& _
 				bool ritChk;
 				{
 					std::lock_guard<std::mutex> lock(g_splitModeMutex);
-					tmp = _parent.m_Ui->m_form->SplitMode;
-					ritChk = _parent.m_Ui->m_form->bRITchkbox;
+					auto form = _parent.m_Ui->GetFormPtr();			// null until form is built
+					tmp = form ? form->SplitMode : SplitNone;
+					ritChk = form ? form->bRITchkbox : false;
 				}
 				if (tmp == SplitNone)
 				{

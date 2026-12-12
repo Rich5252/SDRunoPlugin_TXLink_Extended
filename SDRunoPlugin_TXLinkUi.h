@@ -3,6 +3,8 @@
 #include <unoevent.h>
 #include <future>
 #include <functional>
+#include <memory>
+#include <mutex>
 
 #include "SDRunoSDK.h"
 
@@ -28,6 +30,11 @@ public:
 	void _updateRX_AnnoEntry(std::string tag, std::string tim, long long freq);
 
 	std::shared_ptr<SDRunoPlugin_TXLinkForm> m_form;
+
+	// Thread-safe snapshot of m_form. Returns nullptr until the form thread has
+	// finished constructing the form, so callers on other threads (SDRuno event
+	// thread, RTTY/Tuner servers) MUST check the result before use.
+	std::shared_ptr<SDRunoPlugin_TXLinkForm> GetFormPtr();
 
 	std::atomic<bool> FormPrepareUnloadRequest = false;		//used to signal form ops for closure
 	std::atomic<bool> FormExitAllRequest = false;		//used to signal form ops for closure

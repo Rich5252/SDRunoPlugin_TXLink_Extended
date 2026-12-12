@@ -62,11 +62,13 @@ void RTTY_Server_Loop(IUnoPluginController& _controller, SDRunoPlugin_TXLink& _p
 						std::string rttyText = message.substr(5); // Extract text after "RTTY:"
 						//std::cout << get_millis() << " RTTY Server Sending RTTY text to Arduino: " << rttyText << std::endl;
 						// Call thread-safe method in SDRunoPlugin_TXLinkForm to send to Arduino
-						_parent.m_Ui->m_form->SendSerialMsg(message);
+						if (auto form = _parent.m_Ui->GetFormPtr()) { form->SendSerialMsg(message); }
+						else { std::cout << get_millis() << " RTTY Server: form not ready, message dropped" << std::endl; }
 						//RTTYpipe.writeMessage("RTTY:SENT");
 					}
 					else if (message.rfind("JTTY:", 0) == 0) {				//JTTY messages
-						_parent.m_Ui->m_form->SendSerialMsg(message);		//process in Form
+						if (auto form = _parent.m_Ui->GetFormPtr()) { form->SendSerialMsg(message); }		//process in Form
+						else { std::cout << get_millis() << " RTTY Server: form not ready, message dropped" << std::endl; }
 					}
 					else {
 						std::cout << get_millis() << " RTTY Server Unknown command received: " << message << std::endl;

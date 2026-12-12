@@ -96,10 +96,12 @@ void SDRunoPlugin_TXLinkUi::RunForm()
 	strWSJTXpath = wsjtxPath;
 	
 	// This is the thread-safe way to update the shared m_form pointer
-	std::shared_ptr<SDRunoPlugin_TXLinkForm> newForm;
+	// Construct outside the lock (can be slow, e.g. first start after boot),
+	// then publish the finished form under the lock.
+	std::shared_ptr<SDRunoPlugin_TXLinkForm> newForm =
+		std::make_shared<SDRunoPlugin_TXLinkForm>(*this, m_controller);
 	{
 		std::lock_guard<std::mutex> lock(m_lock);
-		newForm = std::make_shared<SDRunoPlugin_TXLinkForm>(*this, m_controller);
 		m_form = newForm; // Safely update the shared pointer
 		m_started = true;
 	}
@@ -109,6 +111,13 @@ void SDRunoPlugin_TXLinkUi::RunForm()
 	if (newForm) {
 		newForm->Run();					// start the form and run the nana UI, only returns when the form is closed
 	}
+}
+
+
+std::shared_ptr<SDRunoPlugin_TXLinkForm> SDRunoPlugin_TXLinkUi::GetFormPtr()
+{
+	std::lock_guard<std::mutex> lock(m_lock);
+	return m_form;
 }
 
 
@@ -140,16 +149,22 @@ void SDRunoPlugin_TXLinkUi::UiHandleEvent(const UnoEvent& ev)
 	static double lastF1 = 0;
 	static double OFStxFreq = 0;
 
+	// SDRuno can deliver events before the form thread has created the form
+	// (seen on first start after boot) - m_form was null -> access violation.
+	std::shared_ptr<SDRunoPlugin_TXLinkForm> form = GetFormPtr();
+
 	switch (ev.GetType())
 	{
 	case UnoEvent::SavingWorkspace:
-		m_form->SendSerialMsg("$SaveIniData$");			//special Msg to execute SaveIniData()
+		if (!form) { std::cout << get_millis() << "UiHandleEvent: form not ready, SavingWorkspace ignored" << std::endl; break; }
+		form->SendSerialMsg("$SaveIniData$");			//special Msg to execute SaveIniData()
 		break;
 
 	case UnoEvent::FrequencyChanged:
+		if (!form) { std::cout << get_millis() << "UiHandleEvent: form not ready, FrequencyChanged ignored" << std::endl; break; }
 		freq0 = GetVfoFrequencySafe(m_controller, 0);
 		freq1 = GetVfoFrequencySafe(m_controller, 1);
-		m_form->QueueFrequencyChanged(freq0, freq1);   // no other m_form or m_controller access here
+		form->QueueFrequencyChanged(freq0, freq1);   // no other m_form or m_controller access here
 		break;
 
 	case UnoEvent::ClosingDown:

@@ -231,7 +231,8 @@ void SDRunoPlugin_TXLink::HandleEvent(const UnoEvent& ev)
 
 eSplitMode SDRunoPlugin_TXLink::GetSplitMode()
 {
-	return m_Ui->m_form->SplitMode;
+	std::shared_ptr<SDRunoPlugin_TXLinkForm> form = m_Ui ? m_Ui->GetFormPtr() : nullptr;
+	return form ? form->SplitMode : SplitNone;		// form may not exist yet during start-up
 }
 
 void SDRunoPlugin_TXLink::AnnotatorProcess(std::vector<IUnoAnnotatorItem>& items)
