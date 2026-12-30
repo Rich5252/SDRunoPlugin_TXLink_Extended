@@ -3,6 +3,8 @@
 #include <chrono>
 #include <string>
 #include <fstream>
+#include <deque>
+#include <Windows.h>
 
 #include <nana/gui.hpp>
 #include <nana/gui/widgets/button.hpp>
@@ -16,7 +18,7 @@
 
 // TODO: Change these numbers to the height and width of your form
 #define dialogFormWidth (297)
-#define dialogFormHeight (240)
+#define dialogFormHeight (375)		//2026-12-30: +ATU serial monitor below the controls
 
 class SDRunoPlugin_TXLinkForm;
 
@@ -53,14 +55,13 @@ private:
 	void CarrierOn();
 	void CarrierOff();
 	void SendSetting(const atu::Setting& s);
-	bool LoadStart(double freqHz, atu::Setting& s);			// last result for this band, or built-in seed
-	void SaveResult(double freqHz, const atu::Setting& s);
+	bool LoadStart(double freqHz, atu::Setting& s);			// built-in seed, when the ATU's live setting can't be read
 	std::string BandKey(double freqHz);
 	double GetTargetPower();
 	void Status(const std::string& msg);
 	long ElapsedMs() const;
 
-	enum class AutoState { Idle, RFoff, Relays, WaitReading, Finishing };
+	enum class AutoState { Idle, QueryATU, RFoff, Relays, WaitReading, Finishing };
 	AutoState m_aState = AutoState::Idle;
 	atu::BankModel m_bank;							// keep in step with Lvalues/Cvalues in the ATU sketch
 	atu::AutoTuner m_tuner{ m_bank };
@@ -89,8 +90,25 @@ private:
 	void Send(const std::string& cmd);					// SendSerialMsg + log
 	void DrainTXtext();								// log the TX's plain-text replies; remembers a trip line
 	std::string m_tripLine;
+
+	// --- ATU USB serial monitor (2026-12-30): read-only, open while this window is open ---
+	// The plugin never writes to this port: the ATU's RX is driven by the ESP module link, and commands still go that
+	// way. What the ATU prints (e.g. the "Live now" line of {?}) is shown below the controls and read by the auto-tune.
+	HANDLE m_atuH = INVALID_HANDLE_VALUE;
+	std::string m_atuCom;							// e.g. "COM16", config key TXLink.ATUcom
+	std::string m_atuPartial;						// bytes since the last newline
+	std::deque<std::string> m_atuLines;				// last AtuShowLines lines, shown in AtuTb
+	const size_t AtuShowLines = 8;
+	void AtuOpen();
+	void AtuClose();
+	void AtuPoll();									// from the 50 ms timer: read whatever has arrived
+	void AtuLine(const std::string& line);			// show, log during a tune, parse "Live now"
+	bool m_liveValid = false;						// a "Live now" line arrived since the last {?}
+	atu::Setting m_live;
+	long m_liveF = 0;
+	long m_atuF = 0, m_atuL = -1;					// "f = ..." and "L = <bits> <nH>" lines of the ATU's status reply
+	void AutoBegin(bool useLive);					// second half of the Auto start, after the ATU query
 	double m_prevFwd = -1;							// previous report while waiting for a steady reading
-	bool m_startStored = false;						// start came from this band's stored result (cleared if far off)
 	// With no carrier the bridge reads about F 0.2 / R 0.03 W (detector offsets): a reading at or below this is
 	// "carrier not on yet", not a measurement.
 	const double IdleFwdW = 0.3;
@@ -111,8 +129,18 @@ private:
 	// 2026-12-30: the ESP's tune guard {G<s>} (JTTY mode only) swaps that rule for FWD > 10 W / REV > 5 W, so
 	// the tune can run at a few watts, where the bridge reads REV. Without that ESP firmware the 3:1 trip still
 	// fires on the first bad probe and the tune stops with "TX tripped".
-	const double MaxTuneFwdW = 8.0;					// keep under the guard's 10 W forward limit
-	const double DefaultTuneW = 5.0;
+	// At a constant drive, FWD at the bridge rises at a bad match: 28 MHz went from 4.8 W (SWR 1.5) to 10.5 W
+	// (SWR 6.4) at the same PA drive and tripped the guard, and 4 W still tripped there. Two power levels:
+	//  - search: probes can land anywhere, so FWD target <= guard / 3.3 (3 W). Bad matches give a big REV anyway.
+	//  - polish: once REV reads below the floor the setting is near the match and the engine moves one or two
+	//    codes at a time, where FWD hardly changes, so the power goes up to PolishFwdW to read the small REV.
+	//    Any bigger move drops back to the search drive before the carrier comes on.
+	const double GuardFwdW = 10.0;					// ESP config.h TUNE_GUARD_FWD_MAX_W
+	const double MaxTuneFwdW = GuardFwdW / 3.3;		// 3 W, search
+	const double PolishFwdW = GuardFwdW * 0.7;		// 7 W, polish (REV floor 0.03 W -> SWR resolution ~1.14)
+	const double DefaultTuneW = 3.0;
+	double m_searchLevel = 0;						// drive % that gave the search target
+	bool m_polishPower = false;						// drive raised for the polish
 	// REV below this is not trusted as a real reading: the bridge's diode knee and the ESP's 2-count floor
 	// (about 0.016 W) make small reflections read 0. Such a reading counts as "SWR at most this good".
 	const double RevFloorW = 0.03;
@@ -144,6 +172,7 @@ private:
 	nana::label PwrLbl{ *this, nana::rectangle(90, 13, 45, 20) };
 	nana::textbox PwrTb{ *this, nana::rectangle(140, 10, 40, 20) };
 	nana::label StatusLbl{ *this, nana::rectangle(20, 33, 260, 50) };
+	nana::textbox AtuTb{ *this, nana::rectangle(20, 240, 190, 125) };	// ATU output, ~8 lines x 24 chars
 	nana::timer m_timer;
 
 	SDRunoPlugin_TXLinkForm & m_parent;

@@ -34,6 +34,14 @@ void SDRunoPlugin_TXLinkForm::ProcessUDPEvent()
 		m_lastUDPStatus = evt;		// Form-owned copy, safe for button handlers/millisToEnd to read anytime afterward
 		if (evt.txModeChanged) { m_txModeChangePending = true; }
 
+		// 2026-12-30: an ATU auto-tune owns the TX. WSJT-X status packets would otherwise send {V}/{X0} (killing the
+		// tune carrier) or {M}/{F} (ending the ESP's tune guard), so they are not acted on until the tune ends.
+		if (m_atuTuneActive.load())
+		{
+			if (evt.newFrequency > 0) CurrentWSJTXfreq = static_cast<double>(evt.newFrequency);
+			continue;
+		}
+
 		//following logic to handle correct mode restore on startup
 		static bool FirstTime = true;				//first time in this function so maybe ignore wsjtx for now?
 		if (FirstTime && SplitMode != SplitFT8)     //only reset datamode when SplitModeFT8 has been restored on startup
@@ -234,4 +242,4 @@ long SDRunoPlugin_TXLinkForm::millisToEnd() {
 	if (m_lastUDPStatus.txModeStr == "FT2") { millisToEnd = (3750 - (GetCurrentTimeMs() + RTCdelay) % 3750); }		//3.75sec slot
 
 	return millisToEnd;
-}
+}

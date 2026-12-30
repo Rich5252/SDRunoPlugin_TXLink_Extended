@@ -91,6 +91,7 @@ public:
 	uint32_t GetSWRcount() const { return m_swrCount.load(); }		//increments on every {S..} received
 	std::string GetTXlevelStr() { return TXlevelTb.caption(); }		//user's TX level setting (restored after tune)
 	bool     IsSerialConnected() { return Serial.Connected(); }
+	void     SetAtuTuneActive(bool on) { m_atuTuneActive.store(on); }	//ATU auto-tune running: WSJT-X UDP not acted on
 	void     SetTextCapture(bool on);							//keep the TX's plain-text replies ("-> ...") for the ATU log
 	bool     PopTextLine(std::string& line);					//oldest captured line, false when none
 	bool     IsExtPAselected() { return PAchkbox.checked(); }			//ext PA on: TX drive comes from {P}, not {L}
@@ -113,6 +114,7 @@ private:
 	std::atomic<double>   m_lastSWR{ 0.0 };
 	std::atomic<uint32_t> m_swrCount{ 0 };
 	std::atomic<bool>     m_textCapture{ false };
+	std::atomic<bool>     m_atuTuneActive{ false };
 	std::mutex            m_textMutex;
 	std::deque<std::string> m_textLines;
 	std::string           m_textLine;

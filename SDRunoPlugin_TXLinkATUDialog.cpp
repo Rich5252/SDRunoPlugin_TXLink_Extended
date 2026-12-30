@@ -9,6 +9,8 @@
 #include <io.h>
 #include <shlobj.h>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <iomanip>
 #include <iostream>
 
@@ -30,6 +32,8 @@ SDRunoPlugin_TemplateATUDialog::~SDRunoPlugin_TemplateATUDialog()
 	// previously assigned to the "destroy" event to avoid memory leaks;
 	this->events().destroy.clear();
 	if (m_carrierOn) { m_parent.SendSerialMsg(TUNE_OFF_CMD); }		//never leave a carrier running
+	m_parent.SetAtuTuneActive(false);
+	AtuClose();
 }
 
 // Start Form and start Nana UI processing
@@ -88,8 +92,11 @@ void SDRunoPlugin_TemplateATUDialog::Setup()
 			Send(TUNE_GUARD_OFF);
 			RestoreLevel();
 			m_parent.RestoreTXmode();
+			m_parent.SetAtuTuneActive(false);
+			m_parent.SetTextCapture(false);
 			m_aState = AutoState::Idle;
 		}
+		AtuClose();
 		SaveLocation();
 		});
 
@@ -184,13 +191,27 @@ void SDRunoPlugin_TemplateATUDialog::Setup()
 	{
 		std::string tmp;
 		m_controller.GetConfigurationKey("TXLink.ATUtuneW", tmp);
-		PwrTb.caption(tmp.empty() ? "5" : tmp);		//target FWD watts during the tune (ESP tune guard allows up to 10 W)
+		PwrTb.caption(tmp.empty() ? "3" : tmp);		//search FWD target, W (capped at MaxTuneFwdW, 3 W)
 	}
 	PwrTb.multi_lines(false);
 
 	StatusLbl.caption("");
 	StatusLbl.bgcolor(nana::colors::black);
 	StatusLbl.fgcolor(nana::colors::white);
+
+	AtuTb.editable(false);
+	AtuTb.multi_lines(true);
+	AtuTb.line_wrapped(false);
+	AtuTb.typeface(nana::paint::font("Consolas", 8));
+	AtuTb.bgcolor(nana::colors::black);
+	AtuTb.fgcolor(nana::colors::light_green);
+	{
+		std::string tmp;
+		m_controller.GetConfigurationKey("TXLink.ATUcom", tmp);
+		if (tmp.empty()) { tmp = "COM16"; m_controller.SetConfigurationKey("TXLink.ATUcom", tmp); }
+		m_atuCom = tmp;
+	}
+	AtuOpen();
 
 	m_timer.interval(std::chrono::milliseconds(50));
 	// this next call sets the code to be executed after every interval
@@ -363,38 +384,13 @@ std::string SDRunoPlugin_TemplateATUDialog::BandKey(double freqHz)
 
 bool SDRunoPlugin_TemplateATUDialog::LoadStart(double freqHz, atu::Setting& s)
 {
-	// 1) last successful auto-tune on this band
-	std::string tmp;
-	m_controller.GetConfigurationKey("TXLink.ATUauto." + BandKey(freqHz), tmp);
-	if (!tmp.empty())
-	{
-		char t = tmp[0]; long L = -1, C = -1;
-		try
-		{
-			size_t p1 = tmp.find(','), p2 = tmp.find(',', p1 + 1);
-			if (p1 != std::string::npos && p2 != std::string::npos)
-			{
-				L = std::stol(tmp.substr(p1 + 1, p2 - p1 - 1));
-				C = std::stol(tmp.substr(p2 + 1));
-			}
-		}
-		catch (...) { L = -1; C = -1; }
-		if ((t == 'S' || t == 'L') && L >= 0 && C >= 0)
-		{
-			m_startStored = true;
-			Log("start from stored TXLink.ATUauto." + BandKey(freqHz) + " = " + tmp);
-			s.topo = (t == 'S') ? atu::Topology::S : atu::Topology::L;
-			s.lCode = m_bank.CodeFromLval(L);
-			s.cCode = m_bank.CodeFromCval(C);
-			return true;
-		}
-	}
-
-	// 2) built-in seeds from the winter-dry antenna sweep (FT8 frequencies, 74 cm pigtail)
+	// The ATU's own "Live now" reply is the normal start (AutoBegin). These seeds are only for when it can't be
+	// read (port not open, no reply, ATU on another band).
+	// 1) built-in seeds from the winter-dry antenna sweep (FT8 frequencies, 74 cm pigtail)
 	struct Seed { int mhz; atu::Topology t; long L, C; };
 	static const Seed seeds[] = {
 		{ 7, atu::Topology::S, 3931, 462 }, { 10, atu::Topology::S, 583, 533 }, { 14, atu::Topology::S, 857, 0 },
-		{ 18, atu::Topology::L, 740, 41 },  { 21, atu::Topology::S, 261, 380 }, { 24, atu::Topology::L, 340, 92 },
+		{ 18, atu::Topology::L, 857, 18 },  { 21, atu::Topology::S, 261, 380 }, { 24, atu::Topology::L, 340, 92 },
 		{ 28, atu::Topology::S, 126, 163 }, { 50, atu::Topology::L, 18, 51 } };
 	int mhz = (int)(freqHz / 1e6);
 	for (const auto& sd : seeds)
@@ -406,17 +402,11 @@ bool SDRunoPlugin_TemplateATUDialog::LoadStart(double freqHz, atu::Setting& s)
 		}
 	}
 
-	// 3) unknown band: start near bypass (the engine switches to neutral probes if far off)
+	// 2) unknown band: start near bypass (the engine switches to neutral probes if far off)
 	s = atu::Setting{ atu::Topology::S, 0, 0 };
 	return false;
 }
 
-void SDRunoPlugin_TemplateATUDialog::SaveResult(double freqHz, const atu::Setting& s)
-{
-	std::string v = std::string(s.topo == atu::Topology::S ? "S" : "L") + "," +
-		std::to_string(m_bank.LvalFromCode(s.lCode)) + "," + std::to_string(m_bank.CvalFromCode(s.cCode));
-	m_controller.SetConfigurationKey("TXLink.ATUauto." + BandKey(freqHz), v);
-}
 
 void SDRunoPlugin_TemplateATUDialog::SendSetting(const atu::Setting& s)
 {
@@ -482,16 +472,45 @@ void SDRunoPlugin_TemplateATUDialog::AutoBtn_clicked()
 	m_tuneStart = std::chrono::steady_clock::now();
 	LogOpen();
 	m_parent.SetTextCapture(true);
+	m_parent.SetAtuTuneActive(true);
+	AutoBtn.caption("Stop");
+	if (m_atuH != INVALID_HANDLE_VALUE)
+	{
+		// ask the ATU where it is: {?} goes via the ESP, the reply comes back on the ATU's own USB port
+		m_liveValid = false;
+		Send("{?}");
+		m_stateStart = std::chrono::steady_clock::now();
+		m_aState = AutoState::QueryATU;
+		Status("reading the ATU setting...");
+		return;
+	}
+	AutoBegin(false);
+}
+
+void SDRunoPlugin_TemplateATUDialog::AutoBegin(bool useLive)
+{
 	atu::Setting start;
-	m_startStored = false;
 	m_prevFwd = -1;
-	bool known = LoadStart(m_freqHz, start);
+	bool known;
+	const char* src;
+	if (useLive && BandKey((double)m_liveF) == BandKey(m_freqHz))
+	{
+		start = m_live;
+		known = true;
+		src = " (ATU live)";
+	}
+	else
+	{
+		if (useLive) Log("ATU live setting is for " + std::to_string(m_liveF) + " Hz, another band: not used");
+		known = LoadStart(m_freqHz, start);
+		src = known ? " (seed)" : " (bypass)";
+	}
 	{
 		std::ostringstream os;
 		os << "freq " << std::fixed << std::setprecision(0) << m_freqHz << " Hz, path " << (m_useExtPA ? "ext PA {P}" : "local {L}")
 			<< " user level " << m_userLevelStr << ", target " << std::setprecision(1) << GetTargetPower() << " W, start "
 			<< (start.topo == atu::Topology::S ? "S" : "L") << " L" << m_bank.LvalFromCode(start.lCode) << " C"
-			<< m_bank.CvalFromCode(start.cCode) << (known ? " (stored/seed)" : " (bypass)");
+			<< m_bank.CvalFromCode(start.cCode) << src;
 		Log(os.str());
 	}
 	m_tuner.Start(m_freqHz, start);
@@ -499,9 +518,21 @@ void SDRunoPlugin_TemplateATUDialog::AutoBtn_clicked()
 
 	// start very low (5% of the user's level, i.e. 0.25% of the power) and work up to the target
 	m_level = (std::max)(1.0, std::floor(m_userLevel * 0.05));
+	{
+		// last tune's drive per sqrt(W) on this path: start at half the amplitude (a quarter of the power) it
+		// predicts for the target, so a better or worse match than last time cannot overshoot the guard
+		std::string tmp;
+		m_controller.GetConfigurationKey(std::string("TXLink.ATUtuneLvl.") + (m_useExtPA ? "P" : "L"), tmp);
+		double k = 0;
+		try { k = tmp.empty() ? 0 : std::stod(tmp); }
+		catch (...) { k = 0; }
+		if (k > 0) m_level = std::floor((std::min)((std::max)(1.0, 0.5 * k * std::sqrt(GetTargetPower())), m_userLevel));
+	}
 	m_powerIter = 0;
 	m_powerDone = false;
 	m_revBumps = 0;
+	m_polishPower = false;
+	m_searchLevel = 0;
 	m_tripLine.clear();
 	m_fwdRecheck = false;
 
@@ -556,10 +587,7 @@ void SDRunoPlugin_TemplateATUDialog::AutoFinish()
 			<< " " << (b.topo == atu::Topology::S ? "S" : "L") << " L" << m_bank.LvalFromCode(b.lCode)
 			<< " C" << m_bank.CvalFromCode(b.cCode) << " (" << m_tuner.ReadingCount() << ")";
 		if (m_tuner.GetState() == atu::AutoTuner::State::Done || m_tuner.ResultSWR() < 1.5)
-		{
-			SaveResult(m_freqHz, b);
-			os << " - Save to store";
-		}
+			os << " - Save to store";			//the ATU keeps it only after {s} (Save button)
 	}
 	DrainTXtext();
 	{
@@ -568,14 +596,24 @@ void SDRunoPlugin_TemplateATUDialog::AutoFinish()
 		while (std::getline(es, l)) Log("engine: " + l);
 	}
 	Status(os.str());
+	if (m_atuH != INVALID_HANDLE_VALUE) Send("{?}");		//ATU's own report of where it ended, in the monitor box
 	m_parent.SetTextCapture(false);
+	m_parent.SetAtuTuneActive(false);
 	m_aState = AutoState::Idle;
 	AutoBtn.caption("Auto");
 }
 
 void SDRunoPlugin_TemplateATUDialog::AutoTick()
 {
+	AtuPoll();
 	if (m_aState == AutoState::Idle) return;
+
+	if (m_aState == AutoState::QueryATU)
+	{
+		if (m_liveValid) { AutoBegin(true); return; }
+		if (ElapsedMs() > 1200) { Log("no \"Live now\" reply from the ATU on " + m_atuCom); AutoBegin(false); }
+		return;
+	}
 
 	if (m_aState == AutoState::Finishing)
 	{
@@ -665,10 +703,17 @@ void SDRunoPlugin_TemplateATUDialog::AutoTick()
 				if (std::fabs(ratio - 1.0) < 0.3 && fwd <= MaxTuneFwdW) m_powerDone = true;
 				else newLevel = m_level * std::sqrt(ratio);
 			}
-			newLevel = (std::min)(newLevel, m_level * MaxLevelStep + 1.0);		//small steps: ext PA gain is not linear
+			// small steps while FWD is still at the idle reading (ext PA gain is not linear at low drive);
+			// once FWD reads, up to 1.6x level (~2.5x power) per step
+			double step = (fwd > IdleFwdW) ? 1.6 : MaxLevelStep;
+			newLevel = (std::min)(newLevel, m_level * step + 1.0);
 			newLevel = std::floor((std::min)((std::max)(newLevel, 1.0), m_userLevel));
-			if ((newLevel == m_level || m_powerIter >= 6) && fwd <= MaxTuneFwdW) m_powerDone = true;
-			if (m_powerIter >= 8) { AutoStop("could not set the test power", false); return; }
+			if (newLevel == m_level && fwd <= MaxTuneFwdW) m_powerDone = true;		// at the user's level, or as close as 1% steps go
+			if (m_powerIter >= 14)
+			{
+				if (fwd > IdleFwdW && fwd <= MaxTuneFwdW) m_powerDone = true;	// use what we have
+				else { AutoStop("could not set the test power", false); return; }
+			}
 
 			if (!m_powerDone)
 			{
@@ -684,6 +729,18 @@ void SDRunoPlugin_TemplateATUDialog::AutoTick()
 			}
 			if (fwd <= 0.02 * target) { AutoStop("no forward power", false); return; }
 			m_achievedFwd = fwd;					// what we actually got: later readings are checked against this
+			m_searchLevel = m_level;
+			if (fwd > IdleFwdW)
+			{
+				// remember the drive needed (level per sqrt(W)) so the next tune starts near the target
+				std::ostringstream ks; ks << (m_level / std::sqrt(fwd));
+				m_controller.SetConfigurationKey(std::string("TXLink.ATUtuneLvl.") + (m_useExtPA ? "P" : "L"), ks.str());
+			}
+			{
+				std::ostringstream os; os << "test power set: " << (m_useExtPA ? "PA drive " : "level ") << (int)m_level
+					<< "%, FWD " << fwd << " W (target " << target << " W, " << m_powerIter << " steps)";
+				Log(os.str());
+			}
 		}
 
 		if (m_fwdRecheck) { m_achievedFwd = fwd; m_fwdRecheck = false; }
@@ -691,23 +748,24 @@ void SDRunoPlugin_TemplateATUDialog::AutoTick()
 		// a big drop in forward power means the TX folded back or stopped: don't trust the reading
 		if (fwd < 0.1 * m_achievedFwd) { AutoStop("forward power dropped", true); return; }
 
-		// REV too small to read: raise the power in small steps (re-reading each time) towards 60% of the limit
+		// REV too small to read = near the match: raise the power in steps (re-reading each time) to the polish level
 		bool revLow = (rev < RevFloorW);
-		bool canRaise = (fwd < 0.6 * MaxTuneFwdW && m_level < m_userLevel && m_revBumps < 5);
+		bool canRaise = (fwd < 0.8 * PolishFwdW && m_level < m_userLevel && m_revBumps < 6);
 		if (revLow && canRaise)
 		{
-			double newLevel = (std::min)(m_level * std::sqrt(0.6 * MaxTuneFwdW / (std::max)(fwd, 0.1)), m_level * MaxLevelStep + 1.0);
+			double newLevel = (std::min)(m_level * std::sqrt(PolishFwdW / (std::max)(fwd, 0.1)), m_level * 1.6 + 1.0);
 			newLevel = std::floor((std::min)(newLevel, m_userLevel));
 			if (newLevel > m_level)
 			{
 				m_revBumps++;
+				m_polishPower = true;
 				m_level = newLevel;
 				SendLevel((int)m_level);
 				m_fwdRecheck = true;
 				m_prevFwd = -1;
 				m_countAtOn = m_parent.GetSWRcount();
 				m_stateStart = std::chrono::steady_clock::now();
-				std::ostringstream os; os << "REV below " << RevFloorW << " W - raising test power, FWD " << fwd;
+				std::ostringstream os; os << "near match: polish power, FWD " << fwd << " -> about " << PolishFwdW << " W";
 				Status(os.str());
 				return;
 			}
@@ -723,15 +781,6 @@ void SDRunoPlugin_TemplateATUDialog::AutoTick()
 		}
 		else swr = (swrTX < 1.0) ? 99.0 : swrTX;		// TX reports 0 when reflected >= forward
 
-		if (m_startStored && m_tuner.ReadingCount() == 0 && swr > 3.0)
-		{
-			// the stored result for this band is far off (e.g. saved while the TX frequency was on another band):
-			// forget it so the next tune starts from the built-in seed
-			m_controller.SetConfigurationKey("TXLink.ATUauto." + BandKey(m_freqHz), "");
-			Log("stored start is far off (SWR > 3): cleared TXLink.ATUauto." + BandKey(m_freqHz));
-			m_startStored = false;
-		}
-
 		m_tuner.Report(swr);
 		{
 			std::ostringstream os;
@@ -742,23 +791,43 @@ void SDRunoPlugin_TemplateATUDialog::AutoTick()
 
 		// REV unreadable even at the raised power: the bridge cannot tell this setting from a better one, so a
 		// further search would only chase noise. Stop here with this setting (it is the best reported).
-		if (revLow)
+		if (revLow && (m_polishPower || !canRaise))
 		{
 			std::ostringstream os; os << "done: REV below the bridge floor at " << std::fixed << std::setprecision(1) << fwd << " W";
 			AutoStop(os.str(), true);
 			return;
 		}
 
-		// forward power moves with the match: keep it under the tune guard's forward limit
-		if (fwd > MaxTuneFwdW && m_level > 1)
+		// forward power moves with the match (up to ~2x at a bad one): if this reading came out well above the
+		// target, bring the drive down now so the next setting starts from the target again
+		double activeTarget = m_polishPower ? PolishFwdW : target;
+		if (fwd > 1.3 * activeTarget && m_level > 1)
 		{
-			m_level = (std::max)(1.0, std::floor(m_level * 0.85));
+			m_level = (std::max)(1.0, std::floor(m_level * std::sqrt(activeTarget / fwd)));
 			SendLevel((int)m_level);
+		}
+		if (m_polishPower && swr > 2.0)			// polish move went somewhere bad: back to the search drive
+		{
+			m_polishPower = false;
+			m_level = m_searchLevel;
+			SendLevel((int)m_level);
+			Log("polish reading above 2:1 - back to the search drive");
 		}
 
 		atu::Setting next;
 		if (m_tuner.Next(next))
 		{
+			// a jump (topology change or more than 2 codes on L or C) can land on a bad match, where FWD can rise
+			// 2-3x: never make one at the polish drive
+			bool jump = next.topo != m_curSetting.topo || std::abs(next.lCode - m_curSetting.lCode) > 2 ||
+				std::abs(next.cCode - m_curSetting.cCode) > 2;
+			if (m_polishPower && jump && m_searchLevel >= 1)
+			{
+				m_polishPower = false;
+				m_level = m_searchLevel;
+				SendLevel((int)m_level);
+				Log("jump to a new setting - back to the search drive");
+			}
 			m_curSetting = next;
 			CarrierOff();
 			m_stateStart = std::chrono::steady_clock::now();
@@ -774,4 +843,144 @@ void SDRunoPlugin_TemplateATUDialog::AutoTick()
 	default:
 		break;
 	}
+}
+
+
+// ---------------- ATU USB serial monitor (read-only) ----------------
+void SDRunoPlugin_TemplateATUDialog::AtuOpen()
+{
+	AtuClose();
+	std::string path = "\\\\.\\" + m_atuCom;
+	m_atuH = CreateFileA(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (m_atuH == INVALID_HANDLE_VALUE)
+	{
+		AtuLine(m_atuCom + " not available (" + std::to_string(GetLastError()) + ")");
+		return;
+	}
+	DCB dcb = { 0 };
+	dcb.DCBlength = sizeof(dcb);
+	if (GetCommState(m_atuH, &dcb))
+	{
+		dcb.BaudRate = 115200;				// ATU sketch Serial.begin(115200)
+		dcb.ByteSize = 8;
+		dcb.StopBits = ONESTOPBIT;
+		dcb.Parity = NOPARITY;
+		dcb.fDtrControl = DTR_CONTROL_DISABLE;	// a Nano resets on a DTR edge: keep DTR/RTS low
+		dcb.fRtsControl = RTS_CONTROL_DISABLE;
+		dcb.fOutxCtsFlow = FALSE;
+		dcb.fOutxDsrFlow = FALSE;
+		SetCommState(m_atuH, &dcb);
+	}
+	COMMTIMEOUTS to = { 0 };
+	to.ReadIntervalTimeout = MAXDWORD;			// ReadFile returns at once with whatever is there
+	to.ReadTotalTimeoutConstant = 0;
+	to.ReadTotalTimeoutMultiplier = 0;
+	SetCommTimeouts(m_atuH, &to);
+	PurgeComm(m_atuH, PURGE_RXCLEAR);
+	AtuLine(m_atuCom + " open");
+}
+
+void SDRunoPlugin_TemplateATUDialog::AtuClose()
+{
+	if (m_atuH != INVALID_HANDLE_VALUE)
+	{
+		CloseHandle(m_atuH);
+		m_atuH = INVALID_HANDLE_VALUE;
+	}
+}
+
+void SDRunoPlugin_TemplateATUDialog::AtuPoll()
+{
+	if (m_atuH == INVALID_HANDLE_VALUE) return;
+	char buf[512];
+	for (int guard = 0; guard < 8; guard++)		// at most 4 KB per tick
+	{
+		DWORD n = 0;
+		if (!ReadFile(m_atuH, buf, sizeof buf, &n, NULL))
+		{
+			AtuClose();
+			AtuLine(m_atuCom + " read failed (" + std::to_string(GetLastError()) + ") - closed");
+			return;
+		}
+		if (n == 0) return;
+		for (DWORD i = 0; i < n; i++)
+		{
+			char ch = buf[i];
+			if (ch == '\n') { AtuLine(m_atuPartial); m_atuPartial.clear(); }
+			else if (ch != '\r' && m_atuPartial.size() < 300) m_atuPartial += ch;
+		}
+	}
+}
+
+void SDRunoPlugin_TemplateATUDialog::AtuLine(const std::string& line)
+{
+	m_atuLines.push_back(line);
+	while (m_atuLines.size() > AtuShowLines) m_atuLines.pop_front();
+	std::string all;
+	for (size_t i = 0; i < m_atuLines.size(); i++) { if (i) all += "\n"; all += m_atuLines[i]; }
+	AtuTb.caption(all);							// newest line at the bottom, older ones scroll off the top
+
+	if (m_aState != AutoState::Idle) Log("ATU< " + line);
+
+	// The ATU answers every command with its state (TXLink_ATU_Mk2.ino), each line possibly after the echoed command:
+	//   {?}f = 28074000
+	//   b = 0
+	//   L = 111 144            (relay bits, nH)
+	//   C = 1111 143 S         (relay bits, pF, S/L)
+	// A C line completes it. {p} also prints "Live now: f = 18100000, L = 857, C = 18, L", handled further down.
+	{
+		auto after = [&](const char* key, size_t& pos) -> bool {
+			size_t k = line.find(key);
+			if (k == std::string::npos) return false;
+			pos = k + std::strlen(key);
+			return true;
+		};
+		size_t q;
+		if (line.find("Live now:") == std::string::npos)
+		{
+			if (after("f = ", q)) { m_atuF = std::strtol(line.c_str() + q, nullptr, 10); return; }
+			if (after("L = ", q))
+			{
+				std::istringstream is(line.substr(q)); std::string bits; long v = -1;
+				if (is >> bits >> v) m_atuL = v;
+				return;
+			}
+			if (after("C = ", q))
+			{
+				std::istringstream is(line.substr(q)); std::string bits, sl; long v = -1;
+				if ((is >> bits >> v >> sl) && m_atuL >= 0 && v >= 0 && (sl == "S" || sl == "L"))
+				{
+					m_live.topo = (sl == "S") ? atu::Topology::S : atu::Topology::L;
+					m_live.lCode = m_bank.CodeFromLval(m_atuL);
+					m_live.cCode = m_bank.CodeFromCval(v);
+					m_liveF = m_atuF;
+					m_liveValid = true;
+				}
+				return;
+			}
+			return;
+		}
+	}
+
+	size_t p = line.find("Live now:");
+	auto num = [&](const char* key, long& v) -> bool {
+		size_t k = line.find(key, p);
+		if (k == std::string::npos) return false;
+		k = line.find('=', k);
+		if (k == std::string::npos) return false;
+		char* end = nullptr;
+		v = std::strtol(line.c_str() + k + 1, &end, 10);
+		return end != line.c_str() + k + 1;
+	};
+	long f = 0, L = 0, Cv = 0;
+	if (!num("f =", f) || !num("L =", L) || !num("C =", Cv)) return;
+	size_t last = line.find_last_not_of(" \t");
+	if (last == std::string::npos) return;
+	char t = line[last];
+	if (t != 'S' && t != 'L') return;
+	m_live.topo = (t == 'S') ? atu::Topology::S : atu::Topology::L;
+	m_live.lCode = m_bank.CodeFromLval(L);
+	m_live.cCode = m_bank.CodeFromCval(Cv);
+	m_liveF = f;
+	m_liveValid = true;
 }
