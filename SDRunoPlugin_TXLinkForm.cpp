@@ -159,6 +159,29 @@ void SDRunoPlugin_TXLinkForm::ModeRbChanged(std::size_t index)
 	}
 }
 
+// Re-send the TX mode for the mode currently selected on the form.
+// Used after the ATU auto-tune, which borrows the JTTY steady-carrier mode for its test carrier.
+void SDRunoPlugin_TXLinkForm::RestoreTXmode()
+{
+	std::size_t sel = ModeGroup.checked();     // 0..3, or nana::radio_group::npos if none
+	string msg = "";
+	switch (sel)
+	{
+		case 0:												//digi - the mode last used by WS/RTTY
+			if (DigiTXmodeStr == "FT4") msg = "{M4}";
+			else if (DigiTXmodeStr == "FT2") msg = "{M2}";
+			else if (DigiTXmodeStr == "JTTY") msg = "{M16}";
+			else if (DigiTXmodeStr == "TTY") msg = "{M1}";
+			else msg = "{M8}";
+			break;
+		case 1: msg = "{M256}"; break;						//CW
+		case 2:	msg = CurrentTXfreq < 10e6 ? "{M64}" : "{M32}"; break;	//SSB
+		case 3: msg = "{M128}"; break;						//2T
+		default: msg = "{M8}"; break;
+	}
+	SendSerialMsg(msg);
+}
+
 void SDRunoPlugin_TXLinkForm::SwapLevelMeterMode()
 {
 	LevelMeterMode = LevelMeterMode == 1 ? 2 : 1;
@@ -1124,4 +1147,4 @@ void SDRunoPlugin_TXLinkForm::InitiateFormUnload()		//called from top level TXLi
 	//CloseCOMPort();		
 
 	std::cout << get_millis() << "SDRunoPlugin_TXLinkUi::InitiateFormUnload - InitiateFormUnload complete" << std::endl;
-}
+}

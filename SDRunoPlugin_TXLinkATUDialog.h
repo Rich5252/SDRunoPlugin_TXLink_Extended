@@ -1,12 +1,17 @@
 #pragma once
 #include <mutex>
+#include <chrono>
+#include <string>
+#include <fstream>
 
 #include <nana/gui.hpp>
 #include <nana/gui/widgets/button.hpp>
 #include <nana/gui/widgets/label.hpp>
+#include <nana/gui/widgets/textbox.hpp>
 #include <nana/gui/timer.hpp>
 
 #include "SDRunoSDK.h"
+#include "ATU_AutoTune.h"
 
 
 // TODO: Change these numbers to the height and width of your form
@@ -41,19 +46,104 @@ private:
 	void CancelBtn_clicked();
 	void QueryBtn_clicked();
 
+	// ---------------- auto-tune ----------------
+	void AutoBtn_clicked();
+	void AutoTick();										// called from m_timer
+	void AutoStop(const std::string& why, bool applyBest);	// RF off, restore level & mode, optionally apply best
+	void CarrierOn();
+	void CarrierOff();
+	void SendSetting(const atu::Setting& s);
+	bool LoadStart(double freqHz, atu::Setting& s);			// last result for this band, or built-in seed
+	void SaveResult(double freqHz, const atu::Setting& s);
+	std::string BandKey(double freqHz);
+	double GetTargetPower();
+	void Status(const std::string& msg);
+	long ElapsedMs() const;
+
+	enum class AutoState { Idle, RFoff, Relays, WaitReading, Finishing };
+	AutoState m_aState = AutoState::Idle;
+	atu::BankModel m_bank;							// keep in step with Lvalues/Cvalues in the ATU sketch
+	atu::AutoTuner m_tuner{ m_bank };
+	atu::Setting m_curSetting;
+	std::chrono::steady_clock::time_point m_stateStart;
+	std::chrono::steady_clock::time_point m_tuneStart;
+	uint32_t m_countAtOn = 0;
+	double m_freqHz = 0;
+	double m_level = 10;								// test TX level (%) being used
+	double m_userLevel = 50;							// user's TX level, restored at the end
+	std::string m_userLevelStr;
+	bool m_useExtPA = false;							// tune through the ext PA: level sent as {P}, else {L}
+	int m_levelSign = 1;								// local {L} keeps the user's sign (negative = local PA path off)
+	void SendLevel(int pct);							// test level, as {P} or {L} to match the active path
+	void RestoreLevel();								// user's level back, on the same path
+	int m_powerIter = 0;
+	bool m_powerDone = false;
+	bool m_carrierOn = false;
+	double m_achievedFwd = 0;							// FWD reading at the test level
+	int m_revBumps = 0;								// power steps taken because REV read below the floor
+	const double MaxLevelStep = 1.4;				// largest level (amplitude) step: about 2x power, re-read each time
+	// --- log: console + <Documents>\TXLink_ATU_autotune.log, one block per tune ---
+	std::ofstream m_logFile;
+	void LogOpen();
+	void Log(const std::string& line);
+	void Send(const std::string& cmd);					// SendSerialMsg + log
+	void DrainTXtext();								// log the TX's plain-text replies; remembers a trip line
+	std::string m_tripLine;
+	double m_prevFwd = -1;							// previous report while waiting for a steady reading
+	bool m_startStored = false;						// start came from this band's stored result (cleared if far off)
+	// With no carrier the bridge reads about F 0.2 / R 0.03 W (detector offsets): a reading at or below this is
+	// "carrier not on yet", not a measurement.
+	const double IdleFwdW = 0.3;
+	const double SteadyFrac = 0.15;					// two reports within 15% = carrier has settled
+	bool m_fwdRecheck = false;							// take m_achievedFwd again at the next reading
+	bool m_finishApply = false;							// apply best setting when Finishing
+	std::string m_finishWhy;
+	void AutoFinish();									// second half of AutoStop, after the carrier has stopped
+
+	// timing (ms)
+	const long RFoffSettleMs = 60;		// after {X0} before switching relays
+	const long RelaySettleMs = 250;		// ATU: up to three SetAll() at ~50 ms each, 115200 baud module link
+	const long MinOnMs = 300;			// carrier on before trusting a reading
+	const long ReadingTimeoutMs = 2500;	// no fresh SWR reading -> abort
+	const long MaxTuneMs = 40000;		// total auto-tune time limit (tune guard {G45} outlasts it)
+	// ESP SWR trip (config.h SWR_TRIP_MAX 3.0, SWR_TRIP_FWD_MIN_W 1.0): TX is dropped if SWR > 3 with 1 W or more
+	// forward. Tuning probes go well above 3:1, so the test power is kept below 1 W where the trip is not armed.
+	// 2026-12-30: the ESP's tune guard {G<s>} (JTTY mode only) swaps that rule for FWD > 10 W / REV > 5 W, so
+	// the tune can run at a few watts, where the bridge reads REV. Without that ESP firmware the 3:1 trip still
+	// fires on the first bad probe and the tune stops with "TX tripped".
+	const double MaxTuneFwdW = 8.0;					// keep under the guard's 10 W forward limit
+	const double DefaultTuneW = 5.0;
+	// REV below this is not trusted as a real reading: the bridge's diode knee and the ESP's 2-count floor
+	// (about 0.016 W) make small reflections read 0. Such a reading counts as "SWR at most this good".
+	const double RevFloorW = 0.03;
+	const std::string TUNE_GUARD_ON = "{G45}";		// longer than MaxTuneMs; ends anyway on {G0}, {D}, {M} or a trip
+	const std::string TUNE_GUARD_OFF = "{G0}";
+
+	// Test carrier. There is no mode-independent "tune carrier" command in the TX yet, so this
+	// borrows the JTTY steady carrier ({M16} then {JT}{X1}); RestoreTXmode() puts the mode back.
+	// If a dedicated TX command is added later, change just these three strings.
+	const std::string TUNE_MODE_CMD = "{M16}";
+	const std::string TUNE_ON_CMD = "{JT}{X1}";
+	const std::string TUNE_OFF_CMD = "{X0}";
+
 	// TODO: Now add your UI controls here
-	nana::button lIncBtn{ *this, nana::rectangle(20, 65, 40, 20) };
-	nana::button lDecBtn{ *this, nana::rectangle(80, 65, 40, 20) };
-	nana::label lIncLbl{ *this, nana::rectangle(140, 65, 40, 20) };
-	nana::button cIncBtn{ *this, nana::rectangle(20, 95, 40, 20) };
-	nana::button cDecBtn{ *this, nana::rectangle(80, 95, 40, 20) };
-	nana::label cIncLbl{ *this, nana::rectangle(140, 95, 40, 20) };
-	nana::button BankBtn{ *this, nana::rectangle(20, 125, 40, 20) };
-	nana::button IOtogBtn{ *this, nana::rectangle(80, 125, 40, 20) };
-	nana::label IOtogLbl{ *this, nana::rectangle(140, 125, 40, 20) };
-	nana::button SaveBtn{ *this, nana::rectangle(20, 155, 40, 20) };
-	nana::button CancelBtn{ *this, nana::rectangle(140, 155, 40, 20) };
-	nana::button QueryBtn{ *this, nana::rectangle(80, 155, 40, 20) };
+	nana::button lIncBtn{ *this, nana::rectangle(20, 85, 40, 20) };
+	nana::button lDecBtn{ *this, nana::rectangle(80, 85, 40, 20) };
+	nana::label lIncLbl{ *this, nana::rectangle(140, 85, 40, 20) };
+	nana::button cIncBtn{ *this, nana::rectangle(20, 115, 40, 20) };
+	nana::button cDecBtn{ *this, nana::rectangle(80, 115, 40, 20) };
+	nana::label cIncLbl{ *this, nana::rectangle(140, 115, 40, 20) };
+	nana::button BankBtn{ *this, nana::rectangle(20, 145, 40, 20) };
+	nana::button IOtogBtn{ *this, nana::rectangle(80, 145, 40, 20) };
+	nana::label IOtogLbl{ *this, nana::rectangle(140, 145, 40, 20) };
+	nana::button SaveBtn{ *this, nana::rectangle(20, 175, 40, 20) };
+	nana::button CancelBtn{ *this, nana::rectangle(140, 175, 40, 20) };
+	nana::button QueryBtn{ *this, nana::rectangle(80, 175, 40, 20) };
+
+	nana::button AutoBtn{ *this, nana::rectangle(20, 10, 60, 20) };
+	nana::label PwrLbl{ *this, nana::rectangle(90, 13, 45, 20) };
+	nana::textbox PwrTb{ *this, nana::rectangle(140, 10, 40, 20) };
+	nana::label StatusLbl{ *this, nana::rectangle(20, 33, 260, 50) };
 	nana::timer m_timer;
 
 	SDRunoPlugin_TXLinkForm & m_parent;
@@ -61,4 +151,3 @@ private:
 
 	std::mutex m_lock;
 };
-

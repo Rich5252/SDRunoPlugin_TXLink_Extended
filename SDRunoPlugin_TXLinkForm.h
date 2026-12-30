@@ -10,7 +10,10 @@
 #include <nana/gui/dragger.hpp>
 
 #include <queue>
+#include <atomic>
+#include <cstdint>
 #include <mutex>
+#include <deque>
 
 #include "SDRunoSDK.h"
 #include "SpliModeEnum.h"
@@ -81,6 +84,19 @@ public:
 
 	bool SendSerialMsg(const std::string& msg);			//thread safe way of sending messages from other processes or threads
 
+	// --- used by the ATU dialog auto-tune ---
+	double   GetLastFWD() const { return m_lastFWD.load(); }		//latest {F..} reading from TX (same units as FWD box)
+	double   GetLastREF() const { return m_lastREF.load(); }		//latest {R..}
+	double   GetLastSWR() const { return m_lastSWR.load(); }		//latest {S..}
+	uint32_t GetSWRcount() const { return m_swrCount.load(); }		//increments on every {S..} received
+	std::string GetTXlevelStr() { return TXlevelTb.caption(); }		//user's TX level setting (restored after tune)
+	bool     IsSerialConnected() { return Serial.Connected(); }
+	void     SetTextCapture(bool on);							//keep the TX's plain-text replies ("-> ...") for the ATU log
+	bool     PopTextLine(std::string& line);					//oldest captured line, false when none
+	bool     IsExtPAselected() { return PAchkbox.checked(); }			//ext PA on: TX drive comes from {P}, not {L}
+	std::string GetPAlevelStr() { return PAlevelTb.caption(); }		//user's ext PA drive % (restored after tune)
+	void     RestoreTXmode();										//re-send the TX mode for the currently selected UI mode
+
 	void QueueFrequencyChanged(double freq0, double freq1);   // callable from any thread
 
 	void ProcessTunerFreqChange(int32_t freqIncr);  // Form-thread only
@@ -90,6 +106,16 @@ private:
 	string COMportPrefix = "\\\\.\\";
 	DWORD COM_BAUD_RATE = 921600;
 	SimpleSerial Serial;
+
+	//latest SWR bridge readings from TX, written by ProcessIncomingSerial
+	std::atomic<double>   m_lastFWD{ 0.0 };
+	std::atomic<double>   m_lastREF{ 0.0 };
+	std::atomic<double>   m_lastSWR{ 0.0 };
+	std::atomic<uint32_t> m_swrCount{ 0 };
+	std::atomic<bool>     m_textCapture{ false };
+	std::mutex            m_textMutex;
+	std::deque<std::string> m_textLines;
+	std::string           m_textLine;
 
 	//serial and special requests into Form from other threads or processes
 	std::queue<std::string> m_messageQueue;
@@ -302,4 +328,4 @@ private:
 	// itself, same as the old TXmodeChange global's read-then-reset behaviour -
 	// just now confined to the Form thread instead of being a cross-thread global.
 	bool m_txModeChangePending = true;
-};
+};

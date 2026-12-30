@@ -140,6 +140,7 @@
     <ClCompile Include="QRZ_XML_Lookup.cpp" />
     <ClCompile Include="SDRUnoHelper.cpp" />
     <ClCompile Include="SDRunoPlugin_TXLink.cpp" />
+    <ClCompile Include="ATU_AutoTune.cpp" />
     <ClCompile Include="SDRunoPlugin_TXLinkATUDialog.cpp" />
     <ClCompile Include="SDRunoPlugin_TXLinkForm.cpp" />
     <ClCompile Include="SDRunoPlugin_TXLinkFormDXspot.cpp" />
@@ -180,6 +181,7 @@
     <ClInclude Include="resource.h" />
     <ClInclude Include="RTTY_Server.h" />
     <ClInclude Include="SDRunoPlugin_TXLink.h" />
+    <ClInclude Include="ATU_AutoTune.h" />
     <ClInclude Include="SDRunoPlugin_TXLinkATUDialog.h" />
     <ClInclude Include="SDRunoPlugin_TXLinkForm.h" />
     <ClInclude Include="SDRunoPlugin_TXLinkSettingsDialog.h" />
@@ -198,4 +200,4 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
-</Project>
+</Project>

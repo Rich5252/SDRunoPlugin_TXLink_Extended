@@ -133,6 +133,7 @@ void SDRunoPlugin_TXLinkForm::ProcessIncomingSerial()
 			{
 				auto __t0 = std::chrono::steady_clock::now();
 				SWRFWDtxt.caption(NewMsg.substr(1));
+				{ const char* b = NewMsg.c_str() + 1; char* e = nullptr; double v = std::strtod(b, &e); if (e != b) m_lastFWD.store(v); }
 				auto __ms = std::chrono::duration_cast<std::chrono::milliseconds>(
 					std::chrono::steady_clock::now() - __t0).count();
 				if (__ms > 10) {
@@ -143,6 +144,7 @@ void SDRunoPlugin_TXLinkForm::ProcessIncomingSerial()
 			{
 				auto __t0 = std::chrono::steady_clock::now();
 				SWRREFtxt.caption(NewMsg.substr(1));
+				{ const char* b = NewMsg.c_str() + 1; char* e = nullptr; double v = std::strtod(b, &e); if (e != b) m_lastREF.store(v); }
 				auto __ms = std::chrono::duration_cast<std::chrono::milliseconds>(
 					std::chrono::steady_clock::now() - __t0).count();
 				if (__ms > 10) {
@@ -154,6 +156,7 @@ void SDRunoPlugin_TXLinkForm::ProcessIncomingSerial()
 			{
 				auto __t0 = std::chrono::steady_clock::now();
 				SWRSWRtxt.caption(NewMsg.substr(1));
+				{ const char* b = NewMsg.c_str() + 1; char* e = nullptr; double v = std::strtod(b, &e); if (e != b) { m_lastSWR.store(v); m_swrCount++; } }
 				auto __ms = std::chrono::duration_cast<std::chrono::milliseconds>(
 					std::chrono::steady_clock::now() - __t0).count();
 				if (__ms > 10) {
@@ -175,6 +178,7 @@ void SDRunoPlugin_TXLinkForm::ProcessIncomingSerial()
 			}
 			else if (NewMsg.substr(0, 1) == "D")				//force TX off due to TXtempLimit exceeded
 			{
+				if (m_textCapture.load()) { std::lock_guard<std::mutex> lk(m_textMutex); m_textLines.push_back("{D} received: TX set to standby"); }
 				StandbyBtn.caption("Set TX on");
 				StandbyMode = true;
 				TXtempLbl.fgcolor(nana::colors::red);
@@ -202,6 +206,19 @@ void SDRunoPlugin_TXLinkForm::ProcessIncomingSerial()
 					<< NewMsg.substr(0, 20) << "...\"" << std::endl << std::endl;
 				NewMsg = "";
 			}
+		}
+		else if (m_textCapture.load())				//plain-text reply from the TX (no braces), kept for the ATU auto-tune log
+		{
+			if (NextChar == "\n")
+			{
+				if (!m_textLine.empty())
+				{
+					std::lock_guard<std::mutex> lk(m_textMutex);
+					if (m_textLines.size() < 200) m_textLines.push_back(m_textLine);
+				}
+				m_textLine.clear();
+			}
+			else if (NextChar != "\r" && m_textLine.length() < 400) m_textLine += NextChar;
 		}
 		NextChar = "";
 	}
@@ -341,4 +358,22 @@ void SDRunoPlugin_TXLinkForm::CloseCOMPort()
 	std::cout << get_millis() << "Request Close TxLink COM port" << std::endl;
 	Serial.CloseSerialPort();
 	std::cout << get_millis() << "TxLink COM port closed" << std::endl;
+}
+
+// --- ATU auto-tune log support: plain-text TX replies ---
+void SDRunoPlugin_TXLinkForm::SetTextCapture(bool on)
+{
+	std::lock_guard<std::mutex> lk(m_textMutex);
+	m_textLines.clear();
+	m_textLine.clear();
+	m_textCapture.store(on);
+}
+
+bool SDRunoPlugin_TXLinkForm::PopTextLine(std::string& line)
+{
+	std::lock_guard<std::mutex> lk(m_textMutex);
+	if (m_textLines.empty()) return false;
+	line = m_textLines.front();
+	m_textLines.pop_front();
+	return true;
 }
