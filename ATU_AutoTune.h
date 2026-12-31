@@ -62,6 +62,9 @@ namespace atu {
 		int    MaxReadings = 16;
 		int    MaxJumps = 6;
 		double FarOffSWR = 10.0;			// start reading above this -> use neutral probes near bypass
+		// L bank "cliff": the top stage (2971 nH) is far bigger than all the others together (1263 nH), so one code
+		// step from 63 to 64 jumps 1708 nH. Probes and polish steps never cross it; only a model jump may.
+		bool BigLStep(int c1, int c2) const;
 		double Z0 = 50.0;
 
 		explicit AutoTuner(const BankModel& model = BankModel()) : m_model(model) {}

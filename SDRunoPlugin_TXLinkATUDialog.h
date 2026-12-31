@@ -135,16 +135,28 @@ private:
 	//  - polish: once REV reads below the floor the setting is near the match and the engine moves one or two
 	//    codes at a time, where FWD hardly changes, so the power goes up to PolishFwdW to read the small REV.
 	//    Any bigger move drops back to the search drive before the carrier comes on.
-	const double GuardFwdW = 10.0;					// ESP config.h TUNE_GUARD_FWD_MAX_W
-	const double MaxTuneFwdW = GuardFwdW / 3.3;		// 3 W, search
-	const double PolishFwdW = GuardFwdW * 0.7;		// 7 W, polish (REV floor 0.03 W -> SWR resolution ~1.14)
-	const double DefaultTuneW = 3.0;
+	// 2026-12-31: Tune W sets the power. It is the POLISH power (near the match, where the REV floor decides the
+	// resolution); search = polish / 2.3; the ESP guard ({G45,<W>}) trips at 1.5 x polish. The ESP clamps that to
+	// its TUNE_GUARD_FWD_CEIL_W (20 W), so polish is at most 20 / 1.5 = 13 W; the reply gives the limit applied.
+	const double GuardCeilW = 20.0;					// ESP config.h TUNE_GUARD_FWD_CEIL_W
+	double m_polishW = 7.0;							// set from Tune W at each start (SetPowers)
+	double m_searchW = 3.0;
+	double m_guardW = 10.0;
+	double MaxTuneFwdW = 4.5;						// search readings above this are not accepted as "power set"
+	void SetPowers(double guardW);					// all four from the guard limit
+	bool m_guardConfirmed = false;					// ESP replied "tune guard ON ..."
+	bool m_guardExtPA = false;						// ...and said "ext PA ON"
+	const double DefaultTuneW = 7.0;				// polish W when the box is empty
 	double m_searchLevel = 0;						// drive % that gave the search target
 	bool m_polishPower = false;						// drive raised for the polish
 	// REV below this is not trusted as a real reading: the bridge's diode knee and the ESP's 2-count floor
 	// (about 0.016 W) make small reflections read 0. Such a reading counts as "SWR at most this good".
-	const double RevFloorW = 0.03;
-	const std::string TUNE_GUARD_ON = "{G45}";		// longer than MaxTuneMs; ends anyway on {G0}, {D}, {M} or a trip
+	// 2026-12-31: with the carrier OFF the bridge reads R 0.03 W (detector offset), and on 24 MHz nearly every
+	// reading was R 0.03-0.04 - i.e. nothing real. A REV at or below this counts as unreadable (was "< 0.03",
+	// which never fired, so the polish power never came in).
+	const double RevFloorW = 0.04;
+	// guard command is "{G45,<W>}": 45 s is longer than MaxTuneMs; it ends anyway on {G0}, {D}, {M} or a trip
+	const long GuardConfirmMs = 1000;				// wait this long for the ESP's guard reply before the first carrier
 	const std::string TUNE_GUARD_OFF = "{G0}";
 
 	// Test carrier. There is no mode-independent "tune carrier" command in the TX yet, so this

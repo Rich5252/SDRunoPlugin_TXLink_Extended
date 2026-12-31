@@ -6,7 +6,7 @@
 
 namespace atu {
 
-	static const double PI = 3.14159265358979323846; //
+	static const double PI = 3.14159265358979323846;
 
 	// ---------------- BankModel ----------------
 
@@ -254,10 +254,15 @@ namespace atu {
 		// start point, then probes: L up, C up, both down (~25%, at least 8 codes)
 		auto up = [](int c) { return (std::min)(127, c + (std::max)(8, c / 4)); };
 		auto dn = [](int c) { return (std::max)(0, c - (std::max)(8, c / 4)); };
+		// keep L probes on the start's side of the cliff (codes 0-63 = up to 1263 nH, 64-127 = 2971 nH and up)
+		const int top = 64;				// first code with the 2971 nH stage (bit 6)
+		auto lUp = [&](int c) { int n = up(c); return (c < top && n >= top) ? top - 1 : n; };
+		auto lDn = [&](int c) { int n = dn(c); return (c >= top && n < top) ? top : n; };
 		m_queue.push_back(start);
-		m_queue.push_back(Setting{ start.topo, up(start.lCode), start.cCode });
+		if (lUp(start.lCode) != start.lCode) m_queue.push_back(Setting{ start.topo, lUp(start.lCode), start.cCode });
+		else m_queue.push_back(Setting{ start.topo, lDn(start.lCode), start.cCode });
 		m_queue.push_back(Setting{ start.topo, start.lCode, up(start.cCode) });
-		m_queue.push_back(Setting{ start.topo, dn(start.lCode), dn(start.cCode) });
+		m_queue.push_back(Setting{ start.topo, lDn(start.lCode), dn(start.cCode) });
 		m_pending = m_queue.front();
 		m_queue.erase(m_queue.begin());
 	}
@@ -346,6 +351,7 @@ namespace atu {
 			for (auto& k : d)
 			{
 				Setting s{ b.topo, (std::min)(127, (std::max)(0, b.lCode + k[0])), (std::min)(127, (std::max)(0, b.cCode + k[1])) };
+				if (BigLStep(b.lCode, s.lCode)) continue;		// one code across the L cliff is not a polish step
 				if (!AlreadyMeasured(s)) m_queue.push_back(s);
 			}
 			if (m_queue.empty()) { Finish(GammaToSWR(m_best.gamma) < TargetSWR); return; }
@@ -354,6 +360,12 @@ namespace atu {
 			return;
 		}
 		Finish(GammaToSWR(m_best.gamma) < TargetSWR);
+	}
+
+	bool AutoTuner::BigLStep(int c1, int c2) const
+	{
+		double a = (double)m_model.LvalFromCode(c1), b = (double)m_model.LvalFromCode(c2);
+		return std::fabs(a - b) > (std::max)(200.0, 0.35 * (std::max)(a, b));
 	}
 
 	void AutoTuner::Finish(bool ok)

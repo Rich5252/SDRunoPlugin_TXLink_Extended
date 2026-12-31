@@ -191,7 +191,7 @@ void SDRunoPlugin_TemplateATUDialog::Setup()
 	{
 		std::string tmp;
 		m_controller.GetConfigurationKey("TXLink.ATUtuneW", tmp);
-		PwrTb.caption(tmp.empty() ? "3" : tmp);		//search FWD target, W (capped at MaxTuneFwdW, 3 W)
+		PwrTb.caption(tmp.empty() ? "7" : tmp);		//Tune W = polish power, W (search = /2.3, guard = x1.5, max 13 W)
 	}
 	PwrTb.multi_lines(false);
 
@@ -364,17 +364,41 @@ void SDRunoPlugin_TemplateATUDialog::DrainTXtext()
 	{
 		Log("TX< " + line);
 		if (line.find("TX TRIP") != std::string::npos) m_tripLine = line;
+		size_t g = line.find("tune guard ON");
+		if (g != std::string::npos)
+		{
+			m_guardConfirmed = true;
+			m_guardExtPA = line.find("ext PA ON") != std::string::npos;
+			size_t f = line.find("FWD > ", g);
+			if (f != std::string::npos)
+			{
+				double applied = std::strtod(line.c_str() + f + 6, nullptr);
+				if (applied > 0 && applied < m_guardW - 0.05)
+				{
+					SetPowers(applied);		// TX clamped the limit: scale the test powers to it
+					std::ostringstream os; os << "TX guard limit " << applied << " W: polish " << m_polishW << " W, search " << m_searchW << " W";
+					Log(os.str());
+				}
+			}
+		}
 	}
 }
 
 double SDRunoPlugin_TemplateATUDialog::GetTargetPower()
 {
-	double v = 0;
-	try { v = std::stod(PwrTb.caption()); }
-	catch (...) { v = 0; }
-	if (v <= 0) v = DefaultTuneW;
-	if (v > MaxTuneFwdW) v = MaxTuneFwdW;		//stay under the ESP tune guard's forward limit
-	return v;
+	return m_searchW;							//search target; SetPowers() derives it from Tune W
+}
+
+void SDRunoPlugin_TemplateATUDialog::SetPowers(double guardW)
+{
+	m_guardW = (std::min)(guardW, GuardCeilW);
+	m_polishW = m_guardW / 1.5;
+	m_searchW = m_polishW / 2.3;
+	MaxTuneFwdW = m_searchW * 1.5;
+	// engine target = the best SWR the bridge can see at the polish power (REV at the floor), plus a little:
+	// Tune W 7 -> 1.17, 10 -> 1.15, 13 -> 1.13. Lower would never be met and every tune would use all its readings.
+	double g = std::sqrt(RevFloorW / m_polishW);
+	m_tuner.TargetSWR = (std::max)(1.08, (1.0 + g) / (1.0 - g) + 0.01);
 }
 
 std::string SDRunoPlugin_TemplateATUDialog::BandKey(double freqHz)
@@ -446,6 +470,7 @@ void SDRunoPlugin_TemplateATUDialog::AutoBtn_clicked()
 	// The ESP takes the RF drive from {P} when the ext PA is on ({Q1}), else from {L}; only that one is changed.
 	// With the ext PA, {L} is left alone: its sign also decides whether the ext PA's PTT line is keyed.
 	m_useExtPA = m_parent.IsExtPAselected();
+	if (!m_useExtPA) { Status("Ext PA (QRO) is not enabled - tick QRO first"); return; }
 	m_userLevelStr = m_useExtPA ? m_parent.GetPAlevelStr() : m_parent.GetTXlevelStr();
 	try { m_userLevel = std::stod(m_userLevelStr); }
 	catch (...) { m_userLevel = 0; }
@@ -467,6 +492,13 @@ void SDRunoPlugin_TemplateATUDialog::AutoBtn_clicked()
 	}
 
 	m_controller.SetConfigurationKey("TXLink.ATUtuneW", PwrTb.caption());
+	{
+		double w = 0;
+		try { w = std::stod(PwrTb.caption()); }
+		catch (...) { w = 0; }
+		if (w <= 0) w = DefaultTuneW;
+		SetPowers(1.5 * w);						// Tune W is the polish power
+	}
 
 	m_freqHz = m_parent.CurrentTXfreq;
 	m_tuneStart = std::chrono::steady_clock::now();
@@ -508,7 +540,8 @@ void SDRunoPlugin_TemplateATUDialog::AutoBegin(bool useLive)
 	{
 		std::ostringstream os;
 		os << "freq " << std::fixed << std::setprecision(0) << m_freqHz << " Hz, path " << (m_useExtPA ? "ext PA {P}" : "local {L}")
-			<< " user level " << m_userLevelStr << ", target " << std::setprecision(1) << GetTargetPower() << " W, start "
+			<< " user level " << m_userLevelStr << ", search " << std::setprecision(1) << m_searchW << " W, polish " << m_polishW
+			<< " W, guard " << m_guardW << " W, target SWR " << std::setprecision(2) << m_tuner.TargetSWR << ", start "
 			<< (start.topo == atu::Topology::S ? "S" : "L") << " L" << m_bank.LvalFromCode(start.lCode) << " C"
 			<< m_bank.CvalFromCode(start.cCode) << src;
 		Log(os.str());
@@ -536,7 +569,9 @@ void SDRunoPlugin_TemplateATUDialog::AutoBegin(bool useLive)
 	m_tripLine.clear();
 	m_fwdRecheck = false;
 
-	Send(TUNE_MODE_CMD + TUNE_GUARD_ON);		//guard needs JTTY mode first
+	m_guardConfirmed = false;
+	m_guardExtPA = false;
+	Send(TUNE_MODE_CMD + "{G45," + std::to_string((int)std::floor(m_guardW)) + "}");	//guard needs JTTY mode first
 	SendLevel((int)m_level);
 	SendSetting(m_curSetting);
 
@@ -644,6 +679,13 @@ void SDRunoPlugin_TemplateATUDialog::AutoTick()
 		break;
 
 	case AutoState::Relays:					// relays switching
+		if (!m_guardConfirmed)
+		{
+			if (ElapsedMs() < GuardConfirmMs) break;
+			AutoStop("TX did not confirm the tune guard (ESP firmware without {G<s>,<W>}?)", false);
+			return;
+		}
+		if (m_useExtPA && !m_guardExtPA) { AutoStop("ext PA is OFF in the TX - send {Q1} / tick QRO", false); return; }
 		if (ElapsedMs() >= RelaySettleMs)
 		{
 			m_countAtOn = m_parent.GetSWRcount();
@@ -749,11 +791,11 @@ void SDRunoPlugin_TemplateATUDialog::AutoTick()
 		if (fwd < 0.1 * m_achievedFwd) { AutoStop("forward power dropped", true); return; }
 
 		// REV too small to read = near the match: raise the power in steps (re-reading each time) to the polish level
-		bool revLow = (rev < RevFloorW);
-		bool canRaise = (fwd < 0.8 * PolishFwdW && m_level < m_userLevel && m_revBumps < 6);
+		bool revLow = (rev <= RevFloorW + 1e-6);
+		bool canRaise = (fwd < 0.8 * m_polishW && m_level < m_userLevel && m_revBumps < 6);
 		if (revLow && canRaise)
 		{
-			double newLevel = (std::min)(m_level * std::sqrt(PolishFwdW / (std::max)(fwd, 0.1)), m_level * 1.6 + 1.0);
+			double newLevel = (std::min)(m_level * std::sqrt(m_polishW / (std::max)(fwd, 0.1)), m_level * 1.6 + 1.0);
 			newLevel = std::floor((std::min)(newLevel, m_userLevel));
 			if (newLevel > m_level)
 			{
@@ -765,7 +807,7 @@ void SDRunoPlugin_TemplateATUDialog::AutoTick()
 				m_prevFwd = -1;
 				m_countAtOn = m_parent.GetSWRcount();
 				m_stateStart = std::chrono::steady_clock::now();
-				std::ostringstream os; os << "near match: polish power, FWD " << fwd << " -> about " << PolishFwdW << " W";
+				std::ostringstream os; os << "near match: polish power, FWD " << fwd << " -> about " << m_polishW << " W";
 				Status(os.str());
 				return;
 			}
@@ -800,7 +842,7 @@ void SDRunoPlugin_TemplateATUDialog::AutoTick()
 
 		// forward power moves with the match (up to ~2x at a bad one): if this reading came out well above the
 		// target, bring the drive down now so the next setting starts from the target again
-		double activeTarget = m_polishPower ? PolishFwdW : target;
+		double activeTarget = m_polishPower ? m_polishW : target;
 		if (fwd > 1.3 * activeTarget && m_level > 1)
 		{
 			m_level = (std::max)(1.0, std::floor(m_level * std::sqrt(activeTarget / fwd)));
@@ -819,8 +861,12 @@ void SDRunoPlugin_TemplateATUDialog::AutoTick()
 		{
 			// a jump (topology change or more than 2 codes on L or C) can land on a bad match, where FWD can rise
 			// 2-3x: never make one at the polish drive
-			bool jump = next.topo != m_curSetting.topo || std::abs(next.lCode - m_curSetting.lCode) > 2 ||
-				std::abs(next.cCode - m_curSetting.cCode) > 2;
+			// judged on nH / pF, not codes: one code across the L cliff (63 -> 64) is +1708 nH
+			double l0 = (double)m_bank.LvalFromCode(m_curSetting.lCode), l1 = (double)m_bank.LvalFromCode(next.lCode);
+			double c0 = (double)m_bank.CvalFromCode(m_curSetting.cCode), c1 = (double)m_bank.CvalFromCode(next.cCode);
+			bool jump = next.topo != m_curSetting.topo ||
+				std::fabs(l1 - l0) > (std::max)(60.0, 0.15 * (std::max)(l0, l1)) ||
+				std::fabs(c1 - c0) > (std::max)(30.0, 0.15 * (std::max)(c0, c1));
 			if (m_polishPower && jump && m_searchLevel >= 1)
 			{
 				m_polishPower = false;
