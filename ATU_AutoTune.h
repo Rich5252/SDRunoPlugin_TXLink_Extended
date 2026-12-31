@@ -65,6 +65,10 @@ namespace atu {
 		// L bank "cliff": the top stage (2971 nH) is far bigger than all the others together (1263 nH), so one code
 		// step from 63 to 64 jumps 1708 nH. Probes and polish steps never cross it; only a model jump may.
 		bool BigLStep(int c1, int c2) const;
+		// Optional, before Start(): another setting known to suit this band (the plugin's seed, i.e. the dry
+		// default). If the probes around the start are all worse than 3:1, it is measured before the first jump.
+		void SetAlternative(const Setting& s) { m_alt = s; m_hasAlt = true; }
+		void ClearAlternative() { m_hasAlt = false; }
 		double Z0 = 50.0;
 
 		explicit AutoTuner(const BankModel& model = BankModel()) : m_model(model) {}
@@ -85,7 +89,8 @@ namespace atu {
 		// model helpers (public for testing)
 		std::complex<double> InputZ(const std::complex<double>& zAnt, const Setting& s) const;
 		double PredictGamma(const std::complex<double>& zAnt, const Setting& s) const;
-		Setting BestFor(const std::complex<double>& zAnt, double* gammaOut = nullptr) const;
+		// side: -1 any L, 0 only below the L cliff (codes 0-63), 1 only above it (64-127)
+		Setting BestFor(const std::complex<double>& zAnt, double* gammaOut = nullptr, int side = -1) const;
 
 		static double SWRtoGamma(double swr);
 		static double GammaToSWR(double g);
@@ -109,6 +114,10 @@ namespace atu {
 		Setting m_pending;
 		Reading m_best;
 		int    m_jumps = 0;
+		bool   m_triedOtherSide = false;		// one jump forced across the L cliff when stuck on one side
+		bool   m_hasAlt = false;				// a second known setting for this band (e.g. the dry default)
+		Setting m_alt;
+		bool   m_altTried = false;
 		int    m_polishRound = 0;
 		bool   m_polishImproved = false;
 		std::complex<double> m_zFit{ 50.0, 0.0 };

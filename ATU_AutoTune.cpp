@@ -76,17 +76,20 @@ namespace atu {
 		return std::abs((zi - Z0) / (zi + Z0));
 	}
 
-	Setting AutoTuner::BestFor(const std::complex<double>& zAnt, double* gammaOut) const
+	Setting AutoTuner::BestFor(const std::complex<double>& zAnt, double* gammaOut, int side) const
 	{
 		Setting best; double gBest = 9.0;
 		for (int t = 0; t < 2; t++)
 			for (int l = 0; l < 128; l++)
+			{
+				if (side >= 0 && ((l >= 64) ? 1 : 0) != side) continue;
 				for (int c = 0; c < 128; c++)
 				{
 					Setting s{ t == 0 ? Topology::S : Topology::L, l, c };
 					double g = PredictGamma(zAnt, s);
 					if (g < gBest) { gBest = g; best = s; }
 				}
+			}
 		if (gammaOut) *gammaOut = gBest;
 		return best;
 	}
@@ -244,6 +247,8 @@ namespace atu {
 		m_queue.clear();
 		m_log.clear();
 		m_jumps = 0;
+		m_triedOtherSide = false;
+		m_altTried = false;
 		m_polishRound = 0;
 		m_polishImproved = false;
 		m_best = Reading{ start, 1.0 };
@@ -323,7 +328,18 @@ namespace atu {
 			if (!AlreadyMeasured(s)) { m_pending = s; return; }
 		}
 
-		if (m_phase == Phase::Probe) m_phase = Phase::Jump;
+		if (m_phase == Phase::Probe)
+		{
+			m_phase = Phase::Jump;
+			// probes all poor: measure the alternative (the band's usual setting) before trusting a fit
+			if (m_hasAlt && !m_altTried && GammaToSWR(m_best.gamma) > 3.0 && !AlreadyMeasured(m_alt))
+			{
+				m_altTried = true;
+				m_log += "probes all above 3:1 - trying the band's default setting\n";
+				m_pending = m_alt;
+				return;
+			}
+		}
 
 		if (m_phase == Phase::Jump)
 		{
@@ -331,6 +347,21 @@ namespace atu {
 			{
 				m_zFit = Fit();
 				Setting s = BestFor(m_zFit);
+				// Stuck far off with every reading on one side of the L cliff, and the fit keeps us there: readings
+				// at SWR 8-10 on one side say little about the other (40 m from S 1263/84 never left the low side).
+				// Once, try the fit's best setting on the other side; its reading re-anchors the fit.
+				if (!m_triedOtherSide && GammaToSWR(m_best.gamma) > 3.0)
+				{
+					bool allLow = true, allHigh = true;
+					for (const auto& h : m_hist) { if (h.s.lCode >= 64) allLow = false; else allHigh = false; }
+					bool sLow = s.lCode < 64;
+					if ((allLow && sLow) || (allHigh && !sLow))
+					{
+						s = BestFor(m_zFit, nullptr, allLow ? 1 : 0);
+						m_triedOtherSide = true;
+						m_log += "stuck on one side of the L cliff - trying the other side\n";
+					}
+				}
 				std::ostringstream os;
 				os << "fit Zant = " << m_zFit.real() << (m_zFit.imag() >= 0 ? "+" : "") << m_zFit.imag() << "j  Lscale " << m_kL << "\n";
 				m_log += os.str();

@@ -202,7 +202,7 @@ void SDRunoPlugin_TemplateATUDialog::Setup()
 	AtuTb.editable(false);
 	AtuTb.multi_lines(true);
 	AtuTb.line_wrapped(false);
-	AtuTb.typeface(nana::paint::font("Consolas", 8));
+	AtuTb.typeface(nana::paint::font("Consolas", 8.5));
 	AtuTb.bgcolor(nana::colors::black);
 	AtuTb.fgcolor(nana::colors::light_green);
 	{
@@ -413,7 +413,7 @@ bool SDRunoPlugin_TemplateATUDialog::LoadStart(double freqHz, atu::Setting& s)
 	// 1) built-in seeds from the winter-dry antenna sweep (FT8 frequencies, 74 cm pigtail)
 	struct Seed { int mhz; atu::Topology t; long L, C; };
 	static const Seed seeds[] = {
-		{ 7, atu::Topology::S, 3931, 462 }, { 10, atu::Topology::S, 583, 533 }, { 14, atu::Topology::S, 857, 0 },
+		{ 7, atu::Topology::S, 3554, 398 }, { 10, atu::Topology::S, 583, 533 }, { 14, atu::Topology::S, 857, 0 },
 		{ 18, atu::Topology::L, 857, 18 },  { 21, atu::Topology::S, 261, 380 }, { 24, atu::Topology::L, 340, 92 },
 		{ 28, atu::Topology::S, 126, 163 }, { 50, atu::Topology::L, 18, 51 } };
 	int mhz = (int)(freqHz / 1e6);
@@ -525,11 +525,21 @@ void SDRunoPlugin_TemplateATUDialog::AutoBegin(bool useLive)
 	m_prevFwd = -1;
 	bool known;
 	const char* src;
+	m_tuner.ClearAlternative();
 	if (useLive && BandKey((double)m_liveF) == BandKey(m_freqHz))
 	{
 		start = m_live;
 		known = true;
 		src = " (ATU live)";
+		// the band's default (dry) setting as a fallback probe: the engine measures it if every probe around the
+		// live start is worse than 3:1 (e.g. 40 m from the very wet setting, below the L cliff)
+		atu::Setting seed;
+		if (LoadStart(m_freqHz, seed) && !(seed == start))
+		{
+			m_tuner.SetAlternative(seed);
+			Log(std::string("fallback: band default ") + (seed.topo == atu::Topology::S ? "S" : "L") + " L" +
+				std::to_string(m_bank.LvalFromCode(seed.lCode)) + " C" + std::to_string(m_bank.CvalFromCode(seed.cCode)));
+		}
 	}
 	else
 	{
