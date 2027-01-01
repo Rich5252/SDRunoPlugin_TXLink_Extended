@@ -87,11 +87,10 @@ void SDRunoPlugin_TemplateATUDialog::Setup()
 	events().unload([&] {
 		if (m_aState != AutoState::Idle)
 		{
-			//closing mid-tune: carrier off, restore level and mode. Relays stay where they are (RF is off).
+			//closing mid-tune: carrier off, guard off, restore level. Relays stay where they are (RF is off).
 			CarrierOff();
 			Send(TUNE_GUARD_OFF);
 			RestoreLevel();
-			m_parent.RestoreTXmode();
 			m_parent.SetAtuTuneActive(false);
 			m_parent.SetTextCapture(false);
 			m_aState = AutoState::Idle;
@@ -311,10 +310,11 @@ void SDRunoPlugin_TemplateATUDialog::SaveLocation()
 //
 //  Sequence for every reading: carrier off -> set ATU relays -> settle -> carrier on ->
 //  wait for two fresh SWR readings from the TX -> report to the tuning engine.
-//  The first reading also sets the test power: the TX level is adjusted (while
-//  transmitting) until the FWD reading is near the "Tune pwr" target, never above the
-//  user's own TX level. At the end the TX level and TX mode are restored and the best
-//  setting found is left in the ATU. Press Save to store it in the ATU's current bank.
+//  The test carrier is the ESP's tune carrier {O1,<offset>} / {O0}: a steady carrier at dial + offset in
+//  the current TX mode (the mode is not changed). The first reading also sets the test power: the PA drive
+//  is adjusted (while transmitting) towards the search power, never above the user's own drive %.
+//  At the end the drive is restored and the best setting found is left in the ATU. Press Save to store
+//  it in the ATU's current bank.
 // =====================================================================================
 
 long SDRunoPlugin_TemplateATUDialog::ElapsedMs() const
@@ -445,7 +445,7 @@ void SDRunoPlugin_TemplateATUDialog::SendSetting(const atu::Setting& s)
 
 void SDRunoPlugin_TemplateATUDialog::CarrierOn()
 {
-	Send(TUNE_ON_CMD);
+	Send(TuneOnCmd());
 	m_carrierOn = true;
 }
 
@@ -500,7 +500,9 @@ void SDRunoPlugin_TemplateATUDialog::AutoBtn_clicked()
 		SetPowers(1.5 * w);						// Tune W is the polish power
 	}
 
-	m_freqHz = m_parent.CurrentTXfreq;
+	// tune on the frequency the selected mode transmits on: dial + WSJT-X DF in digital modes, the dial otherwise
+	m_tuneDF = m_parent.ModeTxOffsetHz();
+	m_freqHz = m_parent.CurrentTXfreq + m_tuneDF;
 	m_tuneStart = std::chrono::steady_clock::now();
 	LogOpen();
 	m_parent.SetTextCapture(true);
@@ -550,7 +552,7 @@ void SDRunoPlugin_TemplateATUDialog::AutoBegin(bool useLive)
 	{
 		std::ostringstream os;
 		os << "freq " << std::fixed << std::setprecision(0) << m_freqHz << " Hz, path " << (m_useExtPA ? "ext PA {P}" : "local {L}")
-			<< " user level " << m_userLevelStr << ", search " << std::setprecision(1) << m_searchW << " W, polish " << m_polishW
+			<< " (dial + " << m_tuneDF << " Hz), user level " << m_userLevelStr << ", search " << std::setprecision(1) << m_searchW << " W, polish " << m_polishW
 			<< " W, guard " << m_guardW << " W, target SWR " << std::setprecision(2) << m_tuner.TargetSWR << ", start "
 			<< (start.topo == atu::Topology::S ? "S" : "L") << " L" << m_bank.LvalFromCode(start.lCode) << " C"
 			<< m_bank.CvalFromCode(start.cCode) << src;
@@ -581,7 +583,8 @@ void SDRunoPlugin_TemplateATUDialog::AutoBegin(bool useLive)
 
 	m_guardConfirmed = false;
 	m_guardExtPA = false;
-	Send(TUNE_MODE_CMD + "{G45," + std::to_string((int)std::floor(m_guardW)) + "}");	//guard needs JTTY mode first
+	// guard limit rounded UP to whole watts (rounding down made the ESP's reply scale the test powers down)
+	Send("{G45," + std::to_string((int)std::ceil(m_guardW - 1e-6)) + "}");
 	SendLevel((int)m_level);
 	SendSetting(m_curSetting);
 
@@ -619,7 +622,6 @@ void SDRunoPlugin_TemplateATUDialog::AutoFinish()
 	if (m_finishWhy.rfind("TX went to standby", 0) == 0 && !m_tripLine.empty()) m_finishWhy = m_tripLine;
 	Send(TUNE_GUARD_OFF);						//normal 3:1 SWR trip back (the {M} below also ends it)
 	RestoreLevel();												//restore user's TX / ext PA level
-	m_parent.RestoreTXmode();
 
 	std::ostringstream os;
 	os << m_finishWhy;
@@ -692,7 +694,7 @@ void SDRunoPlugin_TemplateATUDialog::AutoTick()
 		if (!m_guardConfirmed)
 		{
 			if (ElapsedMs() < GuardConfirmMs) break;
-			AutoStop("TX did not confirm the tune guard (ESP firmware without {G<s>,<W>}?)", false);
+			AutoStop("TX did not confirm the tune guard (ESP firmware without {O} / {G<s>,<W>}?)", false);
 			return;
 		}
 		if (m_useExtPA && !m_guardExtPA) { AutoStop("ext PA is OFF in the TX - send {Q1} / tick QRO", false); return; }

@@ -69,7 +69,8 @@ private:
 	std::chrono::steady_clock::time_point m_stateStart;
 	std::chrono::steady_clock::time_point m_tuneStart;
 	uint32_t m_countAtOn = 0;
-	double m_freqHz = 0;
+	double m_freqHz = 0;							// tune frequency: dial + m_tuneDF
+	int m_tuneDF = 0;								// tune carrier offset from the dial ({O1,<Hz>})
 	double m_level = 10;								// test TX level (%) being used
 	double m_userLevel = 50;							// user's TX level, restored at the end
 	std::string m_userLevelStr;
@@ -126,7 +127,7 @@ private:
 	const long MaxTuneMs = 40000;		// total auto-tune time limit (tune guard {G45} outlasts it)
 	// ESP SWR trip (config.h SWR_TRIP_MAX 3.0, SWR_TRIP_FWD_MIN_W 1.0): TX is dropped if SWR > 3 with 1 W or more
 	// forward. Tuning probes go well above 3:1, so the test power is kept below 1 W where the trip is not armed.
-	// 2026-12-30: the ESP's tune guard {G<s>} (JTTY mode only) swaps that rule for FWD > 10 W / REV > 5 W, so
+	// 2026-12-30: the ESP's tune guard {G<s>} (in force while the tune carrier {O1} is on) swaps that rule for FWD > 10 W / REV > 5 W, so
 	// the tune can run at a few watts, where the bridge reads REV. Without that ESP firmware the 3:1 trip still
 	// fires on the first bad probe and the tune stops with "TX tripped".
 	// At a constant drive, FWD at the bridge rises at a bad match: 28 MHz went from 4.8 W (SWR 1.5) to 10.5 W
@@ -159,12 +160,11 @@ private:
 	const long GuardConfirmMs = 1000;				// wait this long for the ESP's guard reply before the first carrier
 	const std::string TUNE_GUARD_OFF = "{G0}";
 
-	// Test carrier. There is no mode-independent "tune carrier" command in the TX yet, so this
-	// borrows the JTTY steady carrier ({M16} then {JT}{X1}); RestoreTXmode() puts the mode back.
-	// If a dedicated TX command is added later, change just these three strings.
-	const std::string TUNE_MODE_CMD = "{M16}";
-	const std::string TUNE_ON_CMD = "{JT}{X1}";
-	const std::string TUNE_OFF_CMD = "{X0}";
+	// Test carrier (2027-01-01): the ESP's tune carrier {O1,<offset Hz>} / {O0} - a steady carrier at dial + offset in
+	// whatever mode is set, at the {P} / {L} level; the TX mode, its presets and {Y} are not touched. The offset comes
+	// from the mode radio buttons (ModeTxOffsetHz): WSJT-X's DF in the digital modes, 0 in RTTY, CW, SSB and 2T.
+	const std::string TUNE_OFF_CMD = "{O0}";
+	std::string TuneOnCmd() const { return "{O1," + std::to_string(m_tuneDF) + "}"; }
 
 	// TODO: Now add your UI controls here
 	nana::button lIncBtn{ *this, nana::rectangle(20, 85, 40, 20) };

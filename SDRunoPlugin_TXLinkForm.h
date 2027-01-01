@@ -96,7 +96,7 @@ public:
 	bool     PopTextLine(std::string& line);					//oldest captured line, false when none
 	bool     IsExtPAselected() { return PAchkbox.checked(); }			//ext PA on: TX drive comes from {P}, not {L}
 	std::string GetPAlevelStr() { return PAlevelTb.caption(); }		//user's ext PA drive % (restored after tune)
-	void     RestoreTXmode();										//re-send the TX mode for the currently selected UI mode
+	int      ModeTxOffsetHz();										//tune carrier offset: WSJT-X DF in digital modes, else 0
 
 	void QueueFrequencyChanged(double freq0, double freq1);   // callable from any thread
 
