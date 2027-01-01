@@ -18,7 +18,7 @@
 
 // TODO: Change these numbers to the height and width of your form
 #define dialogFormWidth (297)
-#define dialogFormHeight (375)		//2026-12-30: +ATU serial monitor below the controls
+#define dialogFormHeight (350)		//2026-12-30: +ATU serial monitor below the controls
 
 class SDRunoPlugin_TXLinkForm;
 
@@ -184,7 +184,7 @@ private:
 	nana::label PwrLbl{ *this, nana::rectangle(90, 13, 45, 20) };
 	nana::textbox PwrTb{ *this, nana::rectangle(140, 10, 40, 20) };
 	nana::label StatusLbl{ *this, nana::rectangle(20, 33, 260, 50) };
-	nana::textbox AtuTb{ *this, nana::rectangle(20, 240, 190, 125) };	// ATU output, ~8 lines x 24 chars
+	nana::textbox AtuTb{ *this, nana::rectangle(20, 215, 190, 125) };	// ATU output, ~8 lines x 24 chars
 	nana::timer m_timer;
 
 	SDRunoPlugin_TXLinkForm & m_parent;
