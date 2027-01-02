@@ -813,24 +813,24 @@ string SDRunoPlugin_TXLinkForm::GetValidRTCdelayOffset()
 string SDRunoPlugin_TXLinkForm::GetValidRTCcurrentDelay()
 {
 	string tmp = "";
-	int Val = 250;
+	int Val = 0;
 	m_controller.GetConfigurationKey("TXLink.RTCcurrentDelay", tmp);			//stored by settings panel
 	if (tmp.empty()) {
-		tmp = "300";								//default
-		Val = 300;
+		tmp = "0";								//default 0 = no preemptive TX until RTCupdate sends its value
+		Val = 0;
 	}
 	try {
 		Val = stoi(tmp);
-		if (Val < 0 || Val >= 1000)
+		if (Val <= -3000 || Val >= 1000)		//negative is valid: TX UTC delay > clock offset, sent to TX as {Vn}
 		{
-			Val = 300;
-			tmp = "300";
+			Val = 0;
+			tmp = "0";
 		}
 	}
 	catch (int errNum) {
 		if (errNum) {};
-		Val = 300;
-		tmp = "300";
+		Val = 0;
+		tmp = "0";
 	}
 	std::lock_guard<std::mutex> l(m_lock);
 	m_controller.SetConfigurationKey("TXLink.RTCcurrentDelay", tmp);
