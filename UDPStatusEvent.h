@@ -41,5 +41,4 @@ struct UDPStatusEvent
     std::string dxGrid;                // current DX grid square
     std::string report;                // signal report to send
     uint32_t    rxDF = 0;              // receive delta-freq offset
-	int32_t	    RTCtxDelay = 0;           // non-zero replaces the "{Vn}" value using the value from the RTC updater app.
-};
+};

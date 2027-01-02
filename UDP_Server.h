@@ -44,7 +44,7 @@ extern ThreadSafeMessageQueue<UDPStatusEvent> UDPStatusQueue;
 //following are simple comms with the plugin
 extern std::atomic <bool> UDPExitRequest;
 
-extern int RTCdelay;			//actual preemptive advanced start for FT2 = RTCcurrentDelay - RTCdelayOffset
+extern int RTCdelay;			//net clock lag for TX timing = RTCcurrentDelay - RTCdelayOffset (can be negative), see TXtiming.h
 extern int RTCdelayOffset;		//local offset from Settings that reduces RTCcurrentDelay value
 extern int RTCcurrentDelay;	//current delay in ms applied to RTC - updated from NamedPipe
 
@@ -52,4 +52,4 @@ extern SOCKET server_socket;
 extern ThreadSafeMessageQueue<std::string> WSJTX_UDPInQ;			//data from wsjtx to plugin
 extern ThreadSafeMessageQueue<uint64_t> WSJTX_UDPOutQ;				//data from plugin to wsjtx (SetFreq)
 
-extern std::string strWSJTXpath;                                    //access to the symbol list calc apps
+extern std::string strWSJTXpath;                                    //access to the symbol list calc apps

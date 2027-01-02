@@ -1,3 +1,4 @@
+#include <iostream>
 #include <sstream>
 
 #include "SDRunoPlugin_TXLinkForm.h"
@@ -6,6 +7,8 @@
 #include "SDRUnoHelper.h"
 #include "TunerServer.h"
 #include "RealTimeClock_Utils.h"
+#include "TXtiming.h"
+#include "MessageBox.h"		//get_millis()
 
 #include <nana/gui.hpp>
 #include <nana/gui/widgets/label.hpp>
@@ -31,7 +34,7 @@ void SDRunoPlugin_TXLinkForm::ProcessUDPEvent()
 	UDPStatusEvent evt;
 	while (UDPStatusQueue.try_pop(evt))
 	{
-		m_lastUDPStatus = evt;		// Form-owned copy, safe for button handlers/millisToEnd to read anytime afterward
+		m_lastUDPStatus = evt;		// Form-owned copy, safe for button handlers/FTxStartCmd to read anytime afterward
 		if (evt.txModeChanged) { m_txModeChangePending = true; }
 
 		// 2026-12-30: an ATU auto-tune owns the TX. WSJT-X status packets would otherwise send {V}/{X0} (killing the
@@ -94,12 +97,6 @@ void SDRunoPlugin_TXLinkForm::ProcessUDPEvent()
 				SetupDataMode();
 			}
 
-			if (evt.RTCtxDelay >= 0)
-			{
-				//use RTC updater values to override local setting so Arduino delays transmission.
-				is_sent = Serial.WriteSerialPort("{V" + to_string(evt.RTCtxDelay) + "}");
-			}
-
 			std::string str = "{X0}";
 			std::string strW = "";			//for W message to set time to end of TX
 			if (evt.dataChanged)
@@ -119,18 +116,8 @@ void SDRunoPlugin_TXLinkForm::ProcessUDPEvent()
 			strW = "";
 			if (evt.txFlag) {
 				//this UDP datagram is sent immediately at start of tx period
-				if (evt.decodeMsg != "TUNE")
-				{
-					TXtimeToEnd = millisToEnd();
-				}
-				else
-				{
-					TXtimeToEnd = 30000;		//TUNE for 30 seconds from now
-				}
-				strW = "{W" + to_string(TXtimeToEnd) + "}";
-
-				// TX key on message
-				str = "{X1}";							//if (TXtimeToEnd >= 12000) { str = "{X1}"; }		//only enable if enough time left
+				// TX key on message. {V} and {W} are worked out from the clock just before it is sent, below
+				str = "{X1}";
 			}
 			//indicate FT8 tx on UI form
 			if (str == "{X0}")
@@ -162,7 +149,11 @@ void SDRunoPlugin_TXLinkForm::ProcessUDPEvent()
 			is_sent = true;
 			if (SplitMode == SplitFT8 && (DigiTXmodeStr == "FT2" || DigiTXmodeStr == "FT4" || DigiTXmodeStr == "FT8"))
 			{
-				str = strW + str;
+				if (evt.txFlag && !evt.haltTXevent)
+				{
+					str = FTxStartCmd(evt.decodeMsg == "TUNE", TXtimeToEnd);	//{V}{W}{X1}
+				}
+				else { str = strW + str; }
 				is_sent = Serial.WriteSerialPort(str); //Arduino setup commands will now send in earlier status UDP
 				// then Wn & X1 will be sent here
 			}
@@ -186,8 +177,8 @@ void SDRunoPlugin_TXLinkForm::ReTransmit() {
 		Ms = GetCurrentTimeMs() % slotPeriod;
 	}
 
-	long TimeToEnd = millisToEnd();
-	std::string str = "{W" + to_string(TimeToEnd) + "}{X1}";
+	long TimeToEnd = 0;
+	std::string str = FTxStartCmd(false, TimeToEnd);
 	Serial.WriteSerialPort(str);
 	DiagnosticTX = true;				//controls mute
 }
@@ -234,12 +225,18 @@ void SDRunoPlugin_TXLinkForm::SetupDataMode()
 }
 
 
-long SDRunoPlugin_TXLinkForm::millisToEnd() {
-
-	//calc millis to end of this period relative to world UTC
-	long millisToEnd = (15000 - (GetCurrentTimeMs() + RTCdelay) % 15000 - 150);								//FT8 15sec slot
-	if (m_lastUDPStatus.txModeStr == "FT4") { millisToEnd = (7500 - (GetCurrentTimeMs() + RTCdelay) % 7500 - 50); }   //7.5sec slot
-	if (m_lastUDPStatus.txModeStr == "FT2") { millisToEnd = (3750 - (GetCurrentTimeMs() + RTCdelay) % 3750); }		//3.75sec slot
-
-	return millisToEnd;
-}
+std::string SDRunoPlugin_TXLinkForm::FTxStartCmd(bool tune, long& timeToEnd)
+{
+	//Build {V}{W}{X1} from the PC clock so RF starts at the WSJT-X time for the mode. Call just before sending.
+	if (tune)
+	{
+		timeToEnd = 30000;			//TUNE for 30 seconds from now
+		return "{V0}{W30000}{X1}";
+	}
+	const std::string& mode = m_lastUDPStatus.txModeStr;
+	TXtiming::Start s = TXtiming::CalcStart(mode, GetCurrentTimeMs(), RTCdelay);
+	timeToEnd = s.millisToEnd;
+	std::cout << get_millis() << mode << " TX start: net lag " << RTCdelay << " ms, delay " << s.delayMs
+		<< " ms, late " << s.lateMs << " ms" << std::endl;
+	return "{V" + to_string(s.delayMs) + "}{W" + to_string(s.millisToEnd) + "}{X1}";
+}

@@ -194,10 +194,13 @@
     <ClInclude Include="LevelMeter.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="TXtiming.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ResourceCompile Include="SDRunoPlugin_TXLink.rc">
       <Filter>Resource Files</Filter>
     </ResourceCompile>
   </ItemGroup>
-</Project>
+</Project>

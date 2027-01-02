@@ -173,6 +173,7 @@
     <ClInclude Include="SDRUnoHelper.h" />
     <ClInclude Include="SDRunoSDK.h" />
     <ClInclude Include="SpliModeEnum.h" />
+    <ClInclude Include="TXtiming.h" />
     <ClInclude Include="UDPStatusEvent.h" />
     <ClInclude Include="MessageQueue.h" />
     <ClInclude Include="NamedPipeServer.h" />
@@ -200,4 +201,4 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
-</Project>
+</Project>

@@ -205,7 +205,7 @@ private:
 	string	GetOFS();
 	void	SetOFS(string strOFS);
 	void	SaveSplitMode();
-	long	millisToEnd();					//calc FT8 millis to end of tx period
+	std::string FTxStartCmd(bool tune, long& timeToEnd);	//build {V}{W}{X1} from the PC clock - call just before sending
 
 	void FixFreqButtonHasBeenClicked();
 	int LoadX();
@@ -318,7 +318,7 @@ private:
 
 	// Form-owned copy of the most recent fully-processed UDP status snapshot.
 	// Written ONLY inside ProcessUDPEvent() (Form thread). Read freely by
-	// button handlers (DXspotBtnClicked, etc.) and millisToEnd() - safe because
+	// button handlers (DXspotBtnClicked, etc.) and FTxStartCmd() - safe because
 	// both writer and readers run on the same (Form) thread, so no locking is
 	// needed at the point of use. Replaces direct reads of the old UDP_Server.h
 	// externs (DXcall, DXgrid, strReport, RxDF, strDecodeMsg, WSJTX_TXmodeStr...).

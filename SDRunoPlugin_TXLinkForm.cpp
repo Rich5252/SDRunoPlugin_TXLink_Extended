@@ -905,7 +905,6 @@ void SDRunoPlugin_TXLinkForm::SettingsDialog_Closed()
 	SendFT8txDelay(GetValidFT8txDelay());
 	RTCdelayOffset = stoi(GetValidRTCdelayOffset());
 	RTCdelay = RTCcurrentDelay - RTCdelayOffset;
-	RTCdelay < 50 ? RTCdelay = 50 : RTCdelay;
 	SendTempLimit(GetValidTempLimit());
 }
 
@@ -1026,7 +1025,6 @@ void SDRunoPlugin_TXLinkForm::LoadRTCdelay()
 	RTCdelayOffset = stoi(GetValidRTCdelayOffset());
 	RTCcurrentDelay = stoi(GetValidRTCcurrentDelay());
 	RTCdelay = RTCcurrentDelay - RTCdelayOffset;
-	RTCdelay < 50 ? RTCdelay = 50 : RTCdelay;
 }
 
 void SDRunoPlugin_TXLinkForm::SaveRTCdelay()

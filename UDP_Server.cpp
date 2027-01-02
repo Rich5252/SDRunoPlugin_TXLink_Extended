@@ -50,7 +50,7 @@ ThreadSafeMessageQueue<UDPStatusEvent> UDPStatusQueue;
 // state cleanly without it leaking into this file's global scope.
 static WSJTX_StatusProcessor g_statusProcessor;
 
-int RTCdelay = 300;			//delay in ms currently applied to RTC
+int RTCdelay = 300;			//net clock lag used for TX timing (RTCcurrentDelay - RTCdelayOffset), see TXtiming.h
 int RTCdelayOffset = 0;		//local offset from Settings that reduces RTCdelay value
 int RTCcurrentDelay = 300;	//current delay in ms applied to RTC - updated from NamedPipe
 
@@ -173,9 +173,8 @@ void UDP_Server_Loop(IUnoPluginController& _controller, SDRunoPlugin_TXLink& _pa
                     RTCcurrentDelay = static_cast<uint64_t>(newDelay);
 
                     RTCdelay = RTCcurrentDelay - RTCdelayOffset;
-                    RTCdelay < 50 ? RTCdelay = 50 : RTCdelay;
                     std::cout << std::endl;
-                    std::cout << get_millis() << "Updated RTC current delay: " << RTCcurrentDelay << " ms. Preempt: " << RTCdelay << std::endl;
+                    std::cout << get_millis() << "Updated RTC current delay: " << RTCcurrentDelay << " ms. Net lag for TX: " << RTCdelay << std::endl;
                 }
                 catch (const std::exception& e) {
                     std::cout << std::endl;
@@ -510,4 +509,4 @@ LPWSTR ConvertToLPWSTR(const char* charString) {
     LPWSTR wcharString = new WCHAR[len];
     MultiByteToWideChar(CP_ACP, 0, charString, -1, wcharString, len);
     return wcharString;
-}
+}

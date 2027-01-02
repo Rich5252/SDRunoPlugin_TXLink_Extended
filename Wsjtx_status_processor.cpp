@@ -8,6 +8,7 @@
 #include "WSJTX_Packet.h"
 #include "UDP_Server.h"         // LPWSTRGuard, EncodeMessage, removeTrailingSpaces
 #include "RealTimeClock_Utils.h"
+#include "TXtiming.h"
 #include "MessageBox.h"         // get_millis()
 #include "QRZ_XML_Lookup.h"
 #include "JTTY_UDP.h"
@@ -193,9 +194,6 @@ std::string WSJTX_StatusProcessor::ProcessStatus(
     evt.report = strReportLocal;
     evt.rxDF = RxDFLocal;
 
-    // When TX UTC delay is longer than clock delay then use Arduino delay mechanism - {Vn} cmd.
-	evt.RTCtxDelay = RTCcurrentDelay - RTCdelayOffset < 0 ? abs(RTCcurrentDelay - RTCdelayOffset) : 0;
-
     lastFullEvent = evt;
     queue.push(evt);
 
@@ -257,7 +255,8 @@ void WSJTX_StatusProcessor::PreemptiveTXCheck(
     int rtcDelay)
 {
     if (WSJTX_TXmodeStr == "JTTY") { return; }   // JTTY has no T/R slots
-    if (rtcDelay <= 50) { return; }   // minimal delay - let wsjtx control
+    const int lead = static_cast<int>(TXtiming::PreemptLead(WSJTX_TXmodeStr, rtcDelay));
+    if (lead <= 0) { return; }   // wsjtx's own start is early enough - let wsjtx control
 
     uint64_t ms = GetCurrentTimeMs();
     int slotPeriod = WSJTX_TXmodeStr == "FT2" ? 3750
@@ -270,7 +269,7 @@ void WSJTX_StatusProcessor::PreemptiveTXCheck(
     if (strDecodeMsg != "TUNE"
         && TXenabled
         && !inTxSlot
-        && TimeToNextSlot < rtcDelay
+        && TimeToNextSlot < lead
         && !TXpreempted)
     {
         PreemptiveTXstartMs = GetCurrentTimeMs();
@@ -282,7 +281,7 @@ void WSJTX_StatusProcessor::PreemptiveTXCheck(
             + "Preemptive TX: " + FormatUtcTime(PreemptiveTXstartMs)
             + " Slot: " + to_string(SlotNumber)
             + " DT: " + to_string(PreemptiveTXstartMs % slotPeriod)
-            + str1 + "RTCdelay: " + to_string(rtcDelay) + "\r\n";
+            + str1 + "Net lag: " + to_string(rtcDelay) + " Lead: " + to_string(lead) + "\r\n";
         std::cout << str2;
 
         // Build from the last FULL snapshot - NOT a blank UDPStatusEvent.
